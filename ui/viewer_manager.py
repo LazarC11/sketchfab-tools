@@ -110,7 +110,7 @@ class ViewerManager:
         tag = " (draft)" if is_draft(model) else ""
         self.show(sketchfab_view_url(model), f"{name}{tag} - Sketchfab Tools", focus=focus)
 
-    def show_local(self, path, name=None):
+    def show_local(self, path, name=None, item=None):
         ext = os.path.splitext(str(path))[1].lower()
         if ext not in PREVIEW_TYPES:
             messagebox.showinfo("Sketchfab Tools", f"Preview supports {', '.join(sorted(PREVIEW_TYPES))} files.")
@@ -120,7 +120,24 @@ class ViewerManager:
                                                                      "can take a while and use a lot of memory. "
                                                                      "Continue?"):
             return
-        self.show(self._server().preview_url(path, name), f"{name or os.path.basename(path)} - preview")
+        title = f"{name or os.path.basename(path)} - preview"
+        if item and item.get("mtl_override"):
+            # stage the relinked MTL + its textures in a temp folder so the preview shows the new texture
+            import shutil
+            import tempfile
+            from pathlib import Path
+            from core.sketchfab_api import IMAGE_EXTS
+            d = Path(tempfile.mkdtemp(prefix="skfb_preview_"))
+            mtl_path = None
+            for src, text in item["mtl_override"].items():
+                mtl_path = d / Path(src).name
+                mtl_path.write_text(text, encoding="utf-8")
+            for f in item["files"]:
+                if Path(f).suffix.lower() in IMAGE_EXTS and Path(f).exists():
+                    shutil.copy2(f, d / Path(f).name)
+            self.show(self._server().preview_url(path, name, mtl_path=mtl_path, res_dir=d), title)
+            return
+        self.show(self._server().preview_url(path, name), title)
 
     def login(self):
         self.show("https://sketchfab.com/login", "Log in to Sketchfab - Sketchfab Tools")

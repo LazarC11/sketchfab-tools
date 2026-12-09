@@ -1,8 +1,9 @@
 import os
-from tkinter import messagebox
+from pathlib import Path
+from tkinter import filedialog, messagebox
 
-from core.sketchfab_api import (SketchfabError, find_upload_items, material_names, plan_limit_mb,
-                                prepare_upload_file, total_size)
+from core.sketchfab_api import (IMAGE_EXTS, SketchfabError, add_textures, find_upload_items, material_names,
+                                plan_limit_mb, prepare_upload_file, total_size)
 from ui import theme as T
 from ui.pages.base import Page
 from ui.pages.models import split_tags
@@ -41,6 +42,12 @@ class UploadPage(Page):
         self.table.pack(fill="both", expand=True, pady=12)
         self.table.show_empty("Pick a folder to see what will be uploaded. Double-click a model to preview it in 3D.")
         self.table.tree.bind("<Double-1>", lambda e: self.preview())
+        self.table.tree.bind("<Delete>", lambda e: self.remove_selected())
+        r = T.hrow(self, pady=(0, 12))
+        T.secondary(r, "Add textures…", self.add_textures_to_selected, width=120)
+        T.danger(r, "Remove from list", self.remove_selected, width=140)
+        T.ghost(r, "Rescan folder", self.scan, width=120)
+        self.list_info = T.muted(r, "", side="left", padx=(8, 0))
 
         opt = T.Card(self, "Upload options")
         opt.pack(fill="x")
@@ -74,7 +81,7 @@ class UploadPage(Page):
             path = files[0]
         else:
             path = it["path"]
-        self.app.viewer.show_local(str(path), it["name"])
+        self.app.viewer.show_local(str(path), it["name"], item=it if it.get("mtl_override") else None)
 
     def scan(self):
         folder = self.folder.get().strip()
@@ -84,12 +91,43 @@ class UploadPage(Page):
         self.store.set_setting("upload_dir", folder)
         self.store.set_setting("upload_mode", self.mode.get())
         self.items = find_upload_items(folder, "subfolders" if self.mode.get() == "Each subfolder" else "files")
+        self.fill()
+        self.app.log(f"Found {len(self.items)} model(s) in {folder}")
+
+    def fill(self, keep=()):
         self.table.clear()
         for i, it in enumerate(self.items):
-            self.table.insert((it["name"], it["kind"], len(it["files"]), human_size(total_size(it)), str(it["path"])),
-                              iid=str(i))
-        self.table.show_empty("" if self.items else "No model files found here. Try 'Each subfolder'.")
-        self.app.log(f"Found {len(self.items)} model(s) in {folder}")
+            ntex = sum(1 for f in it["files"] if Path(f).suffix.lower() in IMAGE_EXTS)
+            note = "; ".join(it.get("notes", []))
+            self.table.insert((it["name"], it["kind"] + (f" + {ntex} tex" if ntex else ""), len(it["files"]),
+                               human_size(total_size(it)), note or str(it["path"])), iid=str(i))
+        if keep:
+            self.table.tree.selection_set([str(i) for i in keep if i < len(self.items)])
+        self.table.show_empty("" if self.items else "Nothing to upload. Rescan the folder or try 'Each subfolder'.")
+        self.list_info.configure(text=f"{len(self.items)} in the list" if self.items else "")
+
+    def remove_selected(self):
+        sel = {int(i) for i in self.table.tree.selection()}
+        if not sel:
+            messagebox.showinfo("Sketchfab Tools", "Select the models to take off the list (nothing is deleted "
+                                                   "from disk).")
+            return
+        self.items = [it for i, it in enumerate(self.items) if i not in sel]
+        self.fill()
+
+    def add_textures_to_selected(self):
+        sel = [int(i) for i in self.table.tree.selection()] or ([0] if len(self.items) == 1 else [])
+        if not sel:
+            messagebox.showinfo("Sketchfab Tools", "Select the model(s) to add textures to.")
+            return
+        images = " ".join(f"*{e}" for e in sorted(IMAGE_EXTS))
+        files = filedialog.askopenfilenames(title="Textures to include", filetypes=[("Textures", images),
+                                                                                    ("All", "*")])
+        if not files:
+            return
+        for i in sel:
+            self.items[i].setdefault("notes", []).extend(add_textures(self.items[i], files))
+        self.fill(keep=sel)
 
     def start(self, only_selected):
         if not self.items:

@@ -11,8 +11,8 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from core.local_server import PREVIEW_TYPES
-from core.sketchfab_api import (MODEL_EXTS, SketchfabError, find_upload_items, is_draft, material_names,
-                                obj_bundle_files, plan_limit_mb, prepare_upload_file, total_size)
+from core.sketchfab_api import (IMAGE_EXTS, MODEL_EXTS, SketchfabError, add_textures, find_upload_items, is_draft,
+                                material_names, obj_bundle_files, plan_limit_mb, prepare_upload_file, total_size)
 from ui import theme as T
 from ui.theme import C
 
@@ -59,13 +59,14 @@ class ReuploadDialog:
         self.path = ctk.CTkEntry(r, width=470, height=34, corner_radius=6, border_width=0, fg_color=C["card2"],
                                  font=T.font(13), placeholder_text="New file or folder")
         self.path.pack(side="left", padx=(0, 8))
-        T.secondary(r, "File…", self.pick_file, width=80)
+        T.secondary(r, "Files…", self.pick_file, width=80)
         T.secondary(r, "Folder…", self.pick_folder, width=90)
         self.mode = T.segmented(r, ["Each model file", "Each subfolder"], command=lambda v: self.rescan())
         hint = (f"Matching against the {len(self.scope)} selected model(s)." if self.scope else
                 "Matching against all models on the account by name.")
         if len(self.scope) == 1:
-            hint = f"A single file replaces '{self.scope[0].get('name')}' whatever its name."
+            hint = f"A single model file replaces '{self.scope[0].get('name')}' whatever its name."
+        hint += "  Files…: Ctrl-click the model and its texture(s) together - they're zipped into one upload."
         self.hint = T.muted(src.body, hint, 11, pady=(8, 0))
 
         self.table = T.Table(wrap, ("New file", "Replaces", "Status", "Materials", "Size", "Note"),
@@ -74,9 +75,12 @@ class ReuploadDialog:
         self.table.show_empty("Pick the new file (single model) or a folder (batch).")
         self.table.tree.bind("<Double-1>", lambda e: self.preview())
         self.table.tree.bind("<<TreeviewSelect>>", lambda e: self.update_button())
+        self.table.tree.bind("<Delete>", lambda e: self.remove_selected())
 
         r = T.hrow(wrap, pady=0)
-        self.wait = T.switch(r, "Wait for processing and refresh thumbnails", on=True)
+        T.secondary(r, "Add textures…", self.add_textures_to_selected, width=120)
+        T.danger(r, "Remove", self.remove_selected, width=80)
+        self.wait = T.switch(r, "Wait for processing", on=True)
         self.go = T.primary(r, "Reupload", self.start, width=140, side="right")
         T.ghost(r, "Cancel", win.destroy, width=80, side="right")
         T.secondary(r, "Preview 3D", self.preview, width=110, side="right")
@@ -84,14 +88,47 @@ class ReuploadDialog:
 
     # ---------------------------------------------------------- sources
     def pick_file(self):
-        exts = " ".join(f"*{e}" for e in sorted(MODEL_EXTS))
-        f = filedialog.askopenfilename(parent=self.win, title="New model file",
-                                       filetypes=[("3D models", exts), ("All", "*")],
-                                       initialdir=self.store.setting("reupload_dir") or None)
-        if f:
-            self.store.set_setting("reupload_dir", os.path.dirname(f))
-            self._set_path(f)
-            self.build_rows([item_for_file(f)])
+        models = " ".join(f"*{e}" for e in sorted(MODEL_EXTS))
+        images = " ".join(f"*{e}" for e in sorted(IMAGE_EXTS))
+        files = filedialog.askopenfilenames(parent=self.win, title="New model file (+ textures)",
+                                            filetypes=[("Model + textures", f"{models} {images}"),
+                                                       ("3D models", models), ("Textures", images), ("All", "*")],
+                                            initialdir=self.store.setting("reupload_dir") or None)
+        if not files:
+            return
+        self.store.set_setting("reupload_dir", os.path.dirname(files[0]))
+        self._set_path(files[0] if len(files) == 1 else os.path.dirname(files[0]))
+        items = self.items_from_selection(files)
+        if items:
+            self.set_items(items)
+
+    def items_from_selection(self, files):
+        models = [Path(f) for f in files if Path(f).suffix.lower() in MODEL_EXTS]
+        images = [Path(f) for f in files if Path(f).suffix.lower() in IMAGE_EXTS]
+        if not models:
+            messagebox.showinfo(APP, "Sketchfab needs the model file in every reupload, even when only the "
+                                     "texture changed.\n\nSelect the model (OBJ/FBX/GLB…) together with the "
+                                     "texture(s) - Ctrl-click both.", parent=self.win)
+            return []
+        items = [item_for_file(m) for m in models]
+        self._pending_tex = {}
+        if len(items) == 1:
+            self._pending_tex[0] = images
+        else:   # several models: each texture goes to the model whose name it starts with
+            left = []
+            for img in images:
+                key = re.sub(r"[^a-z0-9]", "", img.stem.lower())
+                idx = next((i for i, it in sorted(enumerate(items), key=lambda x: -len(Path(x[1]["path"]).stem))
+                            if key.startswith(re.sub(r"[^a-z0-9]", "", Path(it["path"]).stem.lower()))), None)
+                if idx is None:
+                    left.append(img.name)
+                else:
+                    self._pending_tex.setdefault(idx, []).append(img)
+            if left:
+                messagebox.showinfo(APP, "These textures don't start with a model's name, so they weren't added "
+                                         "(use Add textures… on a row):\n\n" + "\n".join(left[:10]),
+                                    parent=self.win)
+        return items
 
     def pick_folder(self):
         d = filedialog.askdirectory(parent=self.win, title="Folder with the new versions",
@@ -107,19 +144,61 @@ class ReuploadDialog:
 
     def rescan(self):
         p = self.path.get().strip()
+        self._pending_tex = {}
         if os.path.isdir(p):
             mode = "subfolders" if self.mode.get() == "Each subfolder" else "files"
-            self.build_rows(find_upload_items(p, mode))
+            self.set_items(find_upload_items(p, mode))
         elif os.path.isfile(p):
-            self.build_rows([item_for_file(p)])
+            self.set_items(self.items_from_selection([p]))
 
-    # ---------------------------------------------------------- matching + checks
-    def build_rows(self, items):
+    # ---------------------------------------------------------- rows
+    def set_items(self, items):
         candidates = self.scope or self.app.models
-        limit = plan_limit_mb(self.app.current_plan())
         self.rows = []
-        for it in items:
+        for i, it in enumerate(items):
             m = self.scope[0] if (len(self.scope) == 1 and len(items) == 1) else match_model(it, candidates)
+            row = {"item": it, "model": m, "notes": []}
+            tex = getattr(self, "_pending_tex", {}).get(i)
+            if tex:
+                row["notes"] += add_textures(it, tex)
+            self.rows.append(row)
+        self._pending_tex = {}
+        self.refresh()
+
+    def selected_rows(self):
+        sel = [int(i) for i in self.table.tree.selection()]
+        if not sel and len(self.rows) == 1:
+            sel = [0]
+        return sel
+
+    def add_textures_to_selected(self):
+        sel = self.selected_rows()
+        if not sel:
+            messagebox.showinfo(APP, "Select the row(s) to add textures to.", parent=self.win)
+            return
+        images = " ".join(f"*{e}" for e in sorted(IMAGE_EXTS))
+        files = filedialog.askopenfilenames(parent=self.win, title="Textures to include",
+                                            filetypes=[("Textures", images), ("All", "*")],
+                                            initialdir=self.store.setting("reupload_dir") or None)
+        if not files:
+            return
+        for i in sel:
+            self.rows[i]["notes"] += add_textures(self.rows[i]["item"], files)
+        self.refresh(keep=sel)
+
+    def remove_selected(self):
+        sel = set(int(i) for i in self.table.tree.selection())
+        if not sel:
+            return
+        self.rows = [r for i, r in enumerate(self.rows) if i not in sel]
+        self.refresh()
+
+    def refresh(self, keep=()):
+        limit = plan_limit_mb(self.app.current_plan())
+        t = self.table
+        t.clear()
+        for i, row in enumerate(self.rows):
+            it, m = row["item"], row["model"]
             warn = []
             mats = material_names(it)
             if m:
@@ -129,29 +208,26 @@ class ReuploadDialog:
                     warn.append("material names changed" + (f" ({', '.join(gone[:3])} gone)" if gone else "")
                                 + " - their 3D settings reset")
                 if it["kind"] == "obj" and not any(Path(f).suffix.lower() == ".mtl" for f in it["files"]):
-                    warn.append("no MTL found - textures won't be linked")
-            size_mb = total_size(it) / 1048576
-            if limit and size_mb > limit:
+                    warn.append("no MTL found - add a texture so one is created")
+            if limit and total_size(it) / 1048576 > limit:
                 warn.append(f"over your plan's {limit} MB limit")
-            self.rows.append((it, m, warn))
-
-        t = self.table
-        t.clear()
-        for i, (it, m, warn) in enumerate(self.rows):
-            mats = material_names(it)
-            note = "no matching model - skipped" if not m else ("; ".join(warn) if warn else "ok")
-            t.insert((Path(it["path"]).name, m.get("name") if m else "-",
+            row["warn"] = warn
+            ntex = sum(1 for f in it["files"] if Path(f).suffix.lower() in IMAGE_EXTS)
+            parts = (["no matching model - skipped"] if not m else []) + warn + row["notes"]
+            t.insert((Path(it["path"]).name + (f"  + {ntex} tex" if ntex else ""), m.get("name") if m else "-",
                       ("Draft" if is_draft(m) else "Published") if m else "",
                       ", ".join(mats) if mats else ("?" if mats is None else "none"),
-                      f"{total_size(it) / 1048576:.0f} MB", note), iid=str(i),
+                      f"{total_size(it) / 1048576:.0f} MB", "; ".join(parts) or "ok"), iid=str(i),
                      tags=("dim",) if not m else (("bad",) if warn else ("good",)))
-        t.show_empty("" if self.rows else "No model files found there.")
+        if keep:
+            t.tree.selection_set([str(i) for i in keep if i < len(self.rows)])
+        t.show_empty("" if self.rows else "Pick the new file(s) or a folder.")
         self.update_button()
 
     def chosen(self):
         sel = [int(i) for i in self.table.tree.selection()]
         rows = [self.rows[i] for i in sel] if sel else self.rows
-        return [(it, m) for it, m, _ in rows if m]
+        return [(r["item"], r["model"]) for r in rows if r["model"]]
 
     def update_button(self):
         n = len(self.chosen())
@@ -159,26 +235,26 @@ class ReuploadDialog:
                           fg_color=C["accent"] if n else C["card2"])
 
     def preview(self):
-        sel = self.table.tree.selection()
+        sel = self.selected_rows()
         if not sel:
-            if len(self.rows) == 1:
-                sel = ["0"]
-            else:
-                messagebox.showinfo(APP, "Select a row to preview.", parent=self.win)
-                return
-        it = self.rows[int(sel[0])][0]
+            messagebox.showinfo(APP, "Select a row to preview.", parent=self.win)
+            return
+        it = self.rows[sel[0]]["item"]
         files = [f for f in it["files"] if Path(f).suffix.lower() in PREVIEW_TYPES]
         if not files:
             messagebox.showinfo(APP, "Nothing previewable in this item (OBJ/GLB/GLTF/FBX/STL/PLY).", parent=self.win)
             return
-        self.app.viewer.show_local(str(files[0]), f"{it['name']} (new version)")
+        if it.get("mtl_override"):
+            self.app.viewer.show_local(str(files[0]), f"{it['name']} (new version)", item=it)
+        else:
+            self.app.viewer.show_local(str(files[0]), f"{it['name']} (new version)")
 
     # ---------------------------------------------------------- run
     def start(self):
         pairs = self.chosen()
         if not pairs:
             return
-        warned = sum(1 for it, m, w in self.rows if m and w and (it, m) in pairs)
+        warned = sum(1 for r in self.rows if r["model"] and r.get("warn") and (r["item"], r["model"]) in pairs)
         drafts = sum(1 for _, m in pairs if is_draft(m))
         msg = (f"Reupload {len(pairs)} model(s)?\n\n"
                f"• {len(pairs) - drafts} published, {drafts} draft(s) - drafts stay drafts\n"

@@ -166,7 +166,7 @@ async function load() {
       const mtl = q.get('mtl');
       if (mtl) {
         try {
-          const mats = await new MTLLoader().setResourcePath(base).loadAsync(mtl);
+          const mats = await new MTLLoader().setResourcePath(q.get('res') || base).loadAsync(mtl);
           mats.preload();
           loader.setMaterials(mats);
         } catch (e) { console.warn('MTL failed', e); }

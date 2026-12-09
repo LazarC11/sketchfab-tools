@@ -102,11 +102,16 @@ class LocalServer:
         tok = self.register_dir(os.path.dirname(path))
         return f"{self.base}/local/{tok}/{quote(os.path.basename(path))}"
 
-    def preview_url(self, model_path, name=None):
-        """URL of the three.js viewer page for a local model file."""
+    def preview_url(self, model_path, name=None, mtl_path=None, res_dir=None):
+        """URL of the three.js viewer page for a local model file. mtl_path/res_dir override the
+        MTL and the folder its textures are loaded from (used for not-yet-uploaded texture swaps)."""
         p = Path(model_path)
         params = {"model": self.local_file_url(p), "type": p.suffix.lower().lstrip("."), "name": name or p.stem}
-        if p.suffix.lower() == ".obj":
+        if mtl_path:
+            params["mtl"] = self.local_file_url(mtl_path)
+            tok = self.register_dir(res_dir or Path(mtl_path).parent)
+            params["res"] = f"{self.base}/local/{tok}/"
+        elif p.suffix.lower() == ".obj":
             mtl = find_mtl(p)
             if mtl:
                 tok = self.register_dir(p.parent)

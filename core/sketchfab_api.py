@@ -7,6 +7,7 @@ Notes from the API docs:
 """
 
 import os
+import shutil
 import tempfile
 import time
 import zipfile
@@ -283,13 +284,28 @@ class SketchfabClient:
 
 # ---------- upload packaging ----------
 
+def mtl_map_path(line, folder=None):
+    """Texture file of a map_* line. Handles names with spaces and leading options (-s 1 1 1 ...)."""
+    parts = line.strip().split(None, 1)
+    if len(parts) < 2:
+        return None
+    rest = parts[1].strip().replace("\\", "/")
+    if folder is not None and (Path(folder) / rest).exists():
+        return rest
+    if rest.startswith("-"):            # options before the file name: the name is the last token
+        return rest.split()[-1]
+    return rest
+
+
 def _mtl_textures(mtl_path):
     out = []
     try:
         for line in Path(mtl_path).read_text(errors="ignore").splitlines():
-            parts = line.strip().split()
-            if parts and parts[0].lower().startswith(("map_", "bump", "disp", "norm", "refl")) and len(parts) > 1:
-                out.append(parts[-1].replace("\\", "/"))
+            key = line.strip().split(None, 1)[0].lower() if line.strip() else ""
+            if key.startswith(("map_", "bump", "disp", "norm", "refl")):
+                t = mtl_map_path(line, Path(mtl_path).parent)
+                if t:
+                    out.append(t)
     except OSError:
         pass
     return out
@@ -357,20 +373,120 @@ def find_upload_items(root, mode="files"):
 
 
 def prepare_upload_file(item, tmpdir=None):
-    """Returns (path_to_upload, is_temp). Single-file formats are uploaded directly."""
+    """Returns (path_to_upload, is_temp). A lone model file is uploaded directly; anything with
+    textures or several files goes up as one zip (Sketchfab unpacks it). item["mtl_override"]
+    ({mtl path: new text}) replaces an MTL inside the zip without touching the file on disk."""
     if item["kind"] not in ("obj", "folder") and len(item["files"]) == 1:
         return str(item["path"]), False
     tmpdir = tmpdir or tempfile.gettempdir()
     zpath = Path(tmpdir) / f"skfb_{abs(hash(str(item['path'])))}.zip"
     base = item["path"] if item["kind"] == "folder" else Path(item["path"]).parent
+    overrides = {str(Path(k)): v for k, v in (item.get("mtl_override") or {}).items()}
+    extra = {str(Path(e)) for e in item.get("extra", [])}
+    seen = set()
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         for f in item["files"]:
-            try:
-                arc = Path(f).relative_to(base)
-            except ValueError:
-                arc = Path(f).name
-            z.write(f, str(arc))
+            if str(Path(f)) in extra:
+                arc = Path(f).name           # added textures sit next to the model (the MTL uses the bare name)
+            else:
+                try:
+                    arc = Path(f).relative_to(base).as_posix()
+                except ValueError:
+                    arc = Path(f).name
+            if arc.lower() in seen:
+                continue
+            seen.add(arc.lower())
+            if str(Path(f)) in overrides:
+                z.writestr(arc, overrides[str(Path(f))])
+            elif item.get("obj_prefix") and str(Path(f)) == str(Path(item["path"])):
+                with z.open(arc, "w", force_zip64=True) as out, open(f, "rb") as src:
+                    out.write(item["obj_prefix"].encode())
+                    shutil.copyfileobj(src, out, 1024 * 1024)
+            else:
+                z.write(f, arc)
     return str(zpath), True
+
+
+TEX_HINTS = {
+    "diffuse": ("diffuse", "albedo", "basecolor", "base_color", "color", "col", "_d.", "texture", "_u1_v1"),
+    "normal": ("normal", "_nrm", "_n.", "norm"),
+}
+
+
+def _pick(images, kind):
+    for img in images:
+        n = Path(img).name.lower()
+        if any(h in n for h in TEX_HINTS[kind]):
+            return img
+    return None
+
+
+def add_textures(item, images):
+    """Add texture files to an upload item. For OBJ, point the MTL (inside the zip only) at the new
+    diffuse texture (and normal map if one is recognisable). Returns a list of notes."""
+    images = [Path(i) for i in images if Path(i).suffix.lower() in IMAGE_EXTS]
+    if not images:
+        return []
+    keys = {str(Path(f)).lower() for f in item["files"]}
+    for img in images:
+        if str(img).lower() not in keys:
+            item["files"].append(img)
+            keys.add(str(img).lower())
+    item.setdefault("extra", [])
+    item["extra"] = list(dict.fromkeys([*item["extra"], *images]))
+    if item["kind"] != "obj":
+        return [f"+ {len(images)} texture(s) zipped with the model"]
+    mtl = next((Path(f) for f in item["files"] if Path(f).suffix.lower() == ".mtl"), None)
+    extra = item["extra"]
+    diffuse = _pick(extra, "diffuse") or (extra[0] if len(extra) == 1 else None) or extra[0]
+    normal = _pick([e for e in extra if e != diffuse], "normal")
+    notes = []
+    if mtl is None:
+        # no MTL at all: write one (inside the zip) using the OBJ's material name if it has one
+        mat = "material0"
+        try:
+            with open(item["path"], "r", errors="ignore") as fh:
+                for i, line in enumerate(fh):
+                    if line.startswith("usemtl"):
+                        mat = line.split(None, 1)[1].strip()
+                        break
+                    if i > 200000:
+                        break
+        except OSError:
+            pass
+        mtl = Path(item["path"]).with_suffix(".mtl")
+        text = f"newmtl {mat}\nKd 1 1 1\nmap_Kd {diffuse.name}\n"
+        item["files"].append(mtl)
+        item.setdefault("mtl_override", {})[str(mtl)] = text
+        item["obj_prefix"] = f"mtllib {mtl.name}\n"     # added at the top of the OBJ inside the zip
+        return [f"MTL created → {diffuse.name}"]
+    text = item.get("mtl_override", {}).get(str(mtl))
+    if text is None:
+        text = mtl.read_text(errors="ignore")
+    out, replaced, has_kd = [], [], False
+    for line in text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("map_kd"):
+            has_kd = True
+            replaced.append(mtl_map_path(line, mtl.parent) or "")
+            line = f"map_Kd {diffuse.name}"
+        elif normal is not None and (low.startswith("map_bump") or low.startswith("bump") or low.startswith("norm")):
+            replaced.append(mtl_map_path(line, mtl.parent) or "")
+            line = f"{line.split()[0]} {normal.name}"
+        out.append(line)
+    if not has_kd:  # untextured material: add the diffuse after the first newmtl
+        for i, line in enumerate(out):
+            if line.strip().lower().startswith("newmtl"):
+                out.insert(i + 1, f"map_Kd {diffuse.name}")
+                break
+    item.setdefault("mtl_override", {})[str(mtl)] = "\n".join(out) + "\n"
+    # drop the old textures that nothing points to any more
+    old = {Path(r.replace("\\", "/")).name.lower() for r in replaced}
+    keep_names = {e.name.lower() for e in extra}
+    item["files"] = [f for f in item["files"] if not (Path(f).name.lower() in old and
+                                                      Path(f).name.lower() not in keep_names)]
+    notes.append(f"MTL → {diffuse.name}" + (f", normal → {normal.name}" if normal else ""))
+    return notes
 
 
 def total_size(item):
@@ -391,7 +507,8 @@ def material_names(item):
         try:
             if ext == ".mtl":
                 found_any = True
-                for line in f.read_text(errors="ignore").splitlines():
+                text = (item.get("mtl_override") or {}).get(str(f))
+                for line in (text if text is not None else f.read_text(errors="ignore")).splitlines():
                     if line.strip().lower().startswith("newmtl"):
                         names.append(line.strip().split(None, 1)[1].strip() if len(line.split()) > 1 else "")
             elif ext == ".gltf":
