@@ -284,13 +284,19 @@ class SketchfabClient:
             body.close()
 
     def upload(self, file_path, name, description="", tags=None, publish=False,
-               private=False, inspectable=True, license_slug=None, progress=None):
-        """POST /v3/models (multipart). Returns the new model uid. progress(sent, total) while sending."""
+               private=False, inspectable=True, license_slug=None, progress=None, password=""):
+        """POST /v3/models (multipart). Returns the new model uid. progress(sent, total) while sending.
+        license_slug makes the model downloadable for free under that license (Sketchfab then
+        requires 3D inspection to be on)."""
+        if license_slug:
+            inspectable = True
         fields = [("name", name), ("description", description or ""),
                   ("isPublished", "true" if publish else "false"),
                   ("isInspectable", "true" if inspectable else "false"), ("source", SOURCE)]
         if private:
             fields.append(("private", "true"))
+            if password:
+                fields.append(("password", password))
         if license_slug:
             fields.append(("license", license_slug))
         fields += [("tags", t) for t in (tags or []) if t]
@@ -309,6 +315,27 @@ class SketchfabClient:
             except Exception:
                 pass
         return uid
+
+    def licenses(self):
+        """[(label, slug)] of the licenses a free download can use."""
+        out = []
+        url = "/licenses"
+        while url:
+            d = self.get(url)
+            out += [(l.get("label") or l.get("slug"), l.get("slug")) for l in d.get("results", []) if l.get("slug")]
+            url = d.get("next")
+        return out
+
+    def apply_settings(self, uid, comments=True, age_restricted=False):
+        """Settings the upload form can't carry: comments and the age-restriction flag."""
+        fields = {}
+        if not comments:
+            fields["hasCommentsDisabled"] = True
+        if age_restricted:
+            fields["isAgeRestricted"] = True
+        if fields:
+            self.patch(uid, fields)
+        return fields
 
     def reupload(self, uid, file_path, keep_draft, progress=None):
         """PUT /v3/models/{uid}: replace the model's file(s). URL, views, likes and 3D settings stay
@@ -603,3 +630,21 @@ PLAN_MAX_MB = {"basic": 50, "free": 50, "pro": 200, "plus": 200, "premium": 500,
 def plan_limit_mb(plan):
     plan = (plan or "").lower()
     return next((v for k, v in PLAN_MAX_MB.items() if k in plan), None)
+
+
+def edit_url(uid):
+    """Sketchfab's 3D settings editor (lighting, materials, post-processing, annotations)."""
+    return f"https://sketchfab.com/models/{uid}/edit"
+
+
+def model_page_url(uid):
+    """Model page; its 'Edit Properties' button holds price, license and the AI/promotional labels."""
+    return f"https://sketchfab.com/3d-models/{uid}"
+
+
+# Used when /v3/licenses can't be reached.
+FALLBACK_LICENSES = [
+    ("CC Attribution", "by"), ("CC Attribution-ShareAlike", "by-sa"), ("CC Attribution-NoDerivs", "by-nd"),
+    ("CC Attribution-NonCommercial", "by-nc"), ("CC Attribution-NonCommercial-ShareAlike", "by-nc-sa"),
+    ("CC Attribution-NonCommercial-NoDerivs", "by-nc-nd"), ("CC0 Public Domain", "cc0"),
+]

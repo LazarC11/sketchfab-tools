@@ -15,17 +15,45 @@ def _get_state(control):
 
 
 def _bring_to_front(win):
-    """Windows keeps new/background windows behind the app you clicked in; pin on top briefly."""
-    try:
-        win.restore()
-    except Exception:
-        pass
+    """Windows keeps new/background windows behind the app you clicked in; pin on top briefly.
+    Only call this once the window is shown: calling window methods earlier (restore() in
+    particular) blocks the window thread and the page never loads."""
     try:
         win.on_top = True
         time.sleep(0.4)
         win.on_top = False
     except Exception:
         pass
+
+
+EDIT_BUTTON_JS = r"""
+(function () {
+  if (!/sketchfab\.com$/.test(location.hostname) || document.getElementById('skft-edit')) return;
+  var b = document.createElement('button');
+  b.id = 'skft-edit';
+  b.textContent = 'Edit 3D settings \u2197';
+  b.title = 'Open the Sketchfab 3D editor for this model in your browser';
+  b.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;padding:8px 14px;' +
+    'border:0;border-radius:6px;background:#1caad9;color:#fff;font:600 13px Segoe UI,sans-serif;' +
+    'cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.4);opacity:.92';
+  b.onclick = function () {
+    if (window.pywebview && window.pywebview.api) window.pywebview.api.edit3d();
+    else window.open('https://sketchfab.com/models/__UID__/edit', '_blank');
+  };
+  (document.body || document.documentElement).appendChild(b);
+})();
+"""
+
+
+class ViewerApi:
+    """Called from the floating button on Sketchfab pages."""
+    def __init__(self):
+        self.uid = None
+
+    def edit3d(self):
+        if self.uid:
+            import webbrowser
+            webbrowser.open(f"https://sketchfab.com/models/{self.uid}/edit")
 
 
 def main(argv):
@@ -45,16 +73,31 @@ def main(argv):
     storage = arg("--storage")
     state = _get_state(control)
     print(f"opening: {state.get('url')}", flush=True)
+    api = ViewerApi()
+    api.uid = state.get("uid")
     win = webview.create_window(state.get("title") or "Viewer", state.get("url") or "about:blank",
-                                width=1200, height=820, background_color="#141519", text_select=False)
+                                width=1200, height=820, background_color="#141519", text_select=False,
+                                js_api=api)
+
+    def add_edit_button():
+        if api.uid:
+            try:
+                win.evaluate_js(EDIT_BUTTON_JS.replace("__UID__", api.uid))
+            except Exception:
+                pass
 
     closed = threading.Event()
+    shown = threading.Event()
     try:
         win.events.closed += lambda: closed.set()
+        win.events.shown += lambda: shown.set()
+        win.events.loaded += lambda: threading.Thread(target=add_edit_button, daemon=True).start()
     except Exception:
-        pass
+        shown.set()
 
     def poll():
+        shown.wait(20)
+        time.sleep(0.3)
         _bring_to_front(win)
         seq, fails = state["seq"], 0
         while not closed.is_set():
@@ -75,6 +118,7 @@ def main(argv):
                 return
             if s["seq"] != seq:
                 seq = s["seq"]
+                api.uid = s.get("uid")
                 try:
                     print(f"opening: {s['url']}", flush=True)
                     win.load_url(s["url"])

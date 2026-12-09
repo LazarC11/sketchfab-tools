@@ -31,7 +31,18 @@ class ViewerManager:
     def _server(self):
         if not self.server:
             self.server = LocalServer(self.base_dir / "ui" / "viewer").start()
+            self.server.on_report = lambda d: self.app.q.put(("call", self._preview_report, (d,)))
         return self.server
+
+    def _preview_report(self, d):
+        if d.get("loaded"):
+            t = d.get("tris", 0)
+            tris = f"{t / 1e6:.2f} M" if t >= 1e6 else f"{t / 1e3:.1f} k"
+            self.app.log(f"Preview loaded: {d.get('name')} · {tris} triangles"
+                         + ("" if d.get("textured") else " · no texture found"))
+        elif d.get("error"):
+            self.app.log(f"Preview of {d.get('name')} failed: {d['error']}")
+            self.app.toggle_log(True)
 
     def is_open(self):
         """Process alive AND the window is still polling us (a window polls every 0.4 s)."""
@@ -99,8 +110,8 @@ class ViewerManager:
             messagebox.showerror("Sketchfab Tools", "The 3D viewer window couldn't start. Details are in Activity "
                                                     f"and in\n{self.log_path}{hint}")
 
-    def show(self, url, title, focus=True):
-        self._server().set_view(url, title, focus=focus)
+    def show(self, url, title, focus=True, uid=None):
+        self._server().set_view(url, title, focus=focus, uid=uid)
         if not self.is_open():
             if self._spawn():
                 self.app.log(f"Opening 3D viewer: {title}")
@@ -108,7 +119,7 @@ class ViewerManager:
     def show_model(self, model, focus=True):
         name = model.get("name") or model["uid"]
         tag = " (draft)" if is_draft(model) else ""
-        self.show(sketchfab_view_url(model), f"{name}{tag} - Sketchfab Tools", focus=focus)
+        self.show(sketchfab_view_url(model), f"{name}{tag} - Sketchfab Tools", focus=focus, uid=model["uid"])
 
     def show_local(self, path, name=None, item=None):
         ext = os.path.splitext(str(path))[1].lower()

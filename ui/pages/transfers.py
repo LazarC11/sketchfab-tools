@@ -21,6 +21,7 @@ class TransfersPage(Page):
         self.summary = ctk.CTkLabel(bar, text="", font=T.font(13), text_color=C["muted"])
         self.summary.pack(side="left")
         T.ghost(bar, "Clear finished", lambda: self.app.tracker.clear_finished(), width=120, side="right")
+        T.secondary(bar, "Edit 3D settings ↗", self.edit_3d, width=140, side="right")
         T.secondary(bar, "Open on Sketchfab", self.open_web, width=150, side="right")
         T.secondary(bar, "View 3D", self.view, width=90, side="right")
 
@@ -76,6 +77,12 @@ class TransfersPage(Page):
             m = next((m for m in self.app.models if m["uid"] == e["uid"]), None) or \
                 (e.get("detail") or {"uid": e["uid"], "name": e["name"], "publishedAt": None})
             self.app.viewer.show_model(m)
+
+    def edit_3d(self):
+        from core.sketchfab_api import edit_url
+        e = self.selected()
+        if e and e.get("uid"):
+            webbrowser.open(edit_url(e["uid"]))
 
     def open_web(self):
         e = self.selected()

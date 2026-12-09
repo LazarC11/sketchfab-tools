@@ -1,8 +1,10 @@
 import os
+import threading
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
-from core.sketchfab_api import (IMAGE_EXTS, SketchfabError, add_textures, find_upload_items, material_names,
+from core.sketchfab_api import (FALLBACK_LICENSES, IMAGE_EXTS, SketchfabError, model_page_url, add_textures, find_upload_items, material_names,
                                 plan_limit_mb, prepare_upload_file, total_size)
 from ui import theme as T
 from ui.pages.base import Page
@@ -37,7 +39,7 @@ class UploadPage(Page):
                                 self.store.setting("upload_mode", "Each model file"), command=lambda v: self.scan())
         T.secondary(box, "Scan", self.scan, width=80)
 
-        self.table = T.Table(self, ("Name", "Type", "Files", "Size", "Path"), (280, 70, 60, 90, 460), height=8,
+        self.table = T.Table(self, ("Name", "Type", "Files", "Size", "Path"), (280, 70, 60, 90, 460), height=4,
                              stretch_col=4)
         self.table.pack(fill="both", expand=True, pady=12)
         self.table.show_empty("Pick a folder to see what will be uploaded. Double-click a model to preview it in 3D.")
@@ -52,17 +54,73 @@ class UploadPage(Page):
         opt = T.Card(self, "Upload options")
         opt.pack(fill="x")
         r = T.hrow(opt.body)
-        self.prefix = T.field(r, "Name prefix", 200, placeholder="e.g. Trebinje - ")
-        self.tags = T.field(r, "Tags", 380, self.store.setting("upload_tags", ""),
+        self.prefix = T.field(r, "Name prefix", 160, placeholder="e.g. Trebinje - ")
+        self.tags = T.field(r, "Tags", 300, self.store.setting("upload_tags", ""),
                             placeholder="photogrammetry heritage montenegro")
+        self.desc = T.field(r, "Description", 420, self.store.setting("upload_desc", ""))
+        st = self.store.setting
         r = T.hrow(opt.body)
-        self.desc = T.field(r, "Description", 594, self.store.setting("upload_desc", ""))
+        self.comments = T.switch(r, "Allow comments", st("up_comments", True))
+        self.inspect = T.switch(r, "Allow 3D inspection (textures, wireframe)", st("up_inspect", True))
+        self.age = T.switch(r, "Age restricted (18+)", st("up_age", False))
+        self.ai = T.switch(r, "Created with AI tools", st("up_ai", False))
+        r = T.hrow(opt.body)
+        import customtkinter as ctk
+        box = ctk.CTkFrame(r, fg_color="transparent")
+        box.pack(side="left", anchor="n", padx=(0, 14))
+        T.muted(box, "Download", size=11).pack(anchor="w", pady=(0, 3))
+        self.download = T.segmented(box, ["No", "Free", "Store"], st("up_download", "No"),
+                                    command=lambda v: self._download_changed())
+        self.license = T.option(r, "License (free download)", [l for l, _ in FALLBACK_LICENSES],
+                                st("up_license", FALLBACK_LICENSES[0][0]), width=260)
+        self._licenses = list(FALLBACK_LICENSES)
+        self.password = T.field(r, "Password (Pro, private only)", 170, show="•")
+        self.dl_note = T.muted(r, "", size=11, side="left", padx=(0, 0), pady=(24, 0))
         r = T.hrow(opt.body, pady=0)
         self.publish = T.switch(r, "Publish right away (uses credits)")
         self.private = T.switch(r, "Private (Pro)")
         T.primary(r, "Upload all", lambda: self.start(False), width=120, side="right")
         T.secondary(r, "Upload selected", lambda: self.start(True), width=140, side="right")
         T.secondary(r, "Preview 3D", self.preview, width=110, side="right")
+        T.muted(opt.body, "Price, the promotional-content label and 3D scene settings can't be set through "
+                          "Sketchfab's API - use Edit 3D settings / Edit properties on Models or Transfers after "
+                          "upload.", size=11).pack(anchor="w", pady=(8, 0))
+        self._download_changed()
+        threading.Thread(target=self._load_licenses, daemon=True).start()
+
+    def _load_licenses(self):
+        try:
+            from core.sketchfab_api import SketchfabClient
+            c = SketchfabClient("")
+            c.s.headers.pop("Authorization", None)       # public endpoint
+            lic = c.licenses()
+        except Exception:
+            return
+        if lic:
+            self.app.q.put(("call", self._set_licenses, (lic,)))
+
+    def _set_licenses(self, lic):
+        self._licenses = lic
+        cur = self.license.get()
+        self.license.configure(values=[l for l, _ in lic])
+        if cur not in [l for l, _ in lic]:
+            self.license.set(lic[0][0])
+
+    def _license_slug(self):
+        return dict(self._licenses).get(self.license.get())
+
+    def _download_changed(self):
+        v = self.download.get()
+        self.license.configure(state="normal" if v == "Free" else "disabled")
+        self.dl_note.configure(text={
+            "Free": "Free downloads need 3D inspection,\nso it's turned on.",
+            "Store": "Price is set on each model page after\nupload (opened for you).",
+        }.get(v, ""))
+        if v == "Free":
+            self.inspect.select()
+            self.inspect.configure(state="disabled")
+        else:
+            self.inspect.configure(state="normal")
 
     def preview(self):
         from core.local_server import PREVIEW_TYPES
@@ -146,8 +204,20 @@ class UploadPage(Page):
         if publish and not messagebox.askyesno("Sketchfab Tools", f"Upload and PUBLISH {len(items)} model(s)? "
                                                                   "Each view-only model uses a credit."):
             return
-        o = dict(prefix=self.prefix.get(), tags=split_tags(self.tags.get()), desc=self.desc.get().strip(),
-                 publish=publish, private=bool(self.private.get()))
+        tags = split_tags(self.tags.get())
+        if self.ai.get() and "createdwithai" not in [t.lower() for t in tags]:
+            tags.append("createdwithai")        # Sketchfab's official AI label is this tag
+        dl = self.download.get()
+        o = dict(prefix=self.prefix.get(), tags=tags, desc=self.desc.get().strip(),
+                 publish=publish, private=bool(self.private.get()),
+                 password=self.password.get() if self.private.get() else "",
+                 comments=bool(self.comments.get()), inspect=bool(self.inspect.get()) or dl == "Free",
+                 age=bool(self.age.get()), license=self._license_slug() if dl == "Free" else None,
+                 store=dl == "Store")
+        for k, v in (("up_comments", o["comments"]), ("up_inspect", bool(self.inspect.get())),
+                     ("up_age", o["age"]), ("up_ai", bool(self.ai.get())), ("up_download", dl),
+                     ("up_license", self.license.get())):
+            self.store.set_setting(k, v)
         self.store.set_setting("upload_tags", self.tags.get())
         self.store.set_setting("upload_desc", self.desc.get())
         self.app.run_task(f"Uploading {len(items)} models", self.job, items, o)
@@ -158,6 +228,7 @@ class UploadPage(Page):
         names = [(o["prefix"] + it["name"]).strip() for it in items]
         eids = [tr.new("upload", n, c.token) for n in names]       # whole queue visible in Transfers
         ok = 0
+        store_uids = []
         try:
             for i, (it, name, eid) in enumerate(zip(items, names, eids), 1):
                 tr.update(eid, phase="packing")
@@ -172,8 +243,17 @@ class UploadPage(Page):
                         ctx.progress(i - 1 + sent / max(total, 1), len(items),
                                      f"Uploading {name} · {sent * 100 // max(total, 1)}%")
                     uid = c.upload(path, name, o["desc"], o["tags"], publish=o["publish"], private=o["private"],
+                                   inspectable=o["inspect"], license_slug=o["license"], password=o["password"],
                                    progress=progress)
                     ctx.log(f"   uploaded → https://sketchfab.com/models/{uid} (processing - see Transfers)")
+                    if uid:
+                        try:
+                            if c.apply_settings(uid, comments=o["comments"], age_restricted=o["age"]):
+                                ctx.log("   comments / age restriction set")
+                        except SketchfabError as e:
+                            ctx.log(f"   couldn't set comments / age restriction: {e}")
+                        if o["store"]:
+                            store_uids.append(uid)
                     if uid:
                         ctx.ui(self.store.save_manifest, uid, material_names(it), it["files"])
                         tr.watch(eid, uid)
@@ -200,3 +280,9 @@ class UploadPage(Page):
                     tr.update(eid, phase="cancelled")
             raise
         ctx.log(f"Uploaded {ok}/{len(items)} model(s).")
+        if store_uids:
+            ctx.log("Store: set the price under Edit Properties → Download → Store on each model page:")
+            for uid in store_uids:
+                ctx.log(f"   {model_page_url(uid)}")
+            for uid in store_uids[:5]:
+                webbrowser.open(model_page_url(uid))

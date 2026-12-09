@@ -23,6 +23,9 @@ MIME = {
     ".fbx": "application/octet-stream", ".stl": "application/octet-stream", ".ply": "application/octet-stream",
 }
 PREVIEW_TYPES = {".obj", ".glb", ".gltf", ".fbx", ".stl", ".ply"}
+CONVERT_FOR_BROWSER = {".tif", ".tiff", ".tga"}      # browsers can't decode these
+MAX_TEXTURE = 8192                                   # WebGL texture size most GPUs accept
+IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".bmp", ".webp"}
 
 
 def _inside(root, path):
@@ -43,6 +46,8 @@ class LocalServer:
         self.httpd = None
         self.port = None
         self.last_poll = 0.0     # when the viewer window last asked for /state
+        self.on_report = None    # callback(dict) when the preview page reports loaded/error
+        self._img_cache = {}
 
     # ---------------------------------------------------------- lifecycle
     def start(self):
@@ -56,6 +61,9 @@ class LocalServer:
 
             def do_GET(self):
                 server._handle(self)
+
+            def do_POST(self):
+                server._handle_post(self)
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
@@ -73,13 +81,13 @@ class LocalServer:
         return f"http://127.0.0.1:{self.port}"
 
     # ---------------------------------------------------------- state for the viewer window
-    def set_view(self, url, title, focus=True):
+    def set_view(self, url, title, focus=True, uid=None):
         """Every view goes through the local loading page first, so the window shows
         'Loading <name>…' immediately, then switches to the real page."""
         if self.port and not url.startswith(self.base + "/viewer/index.html"):
             url = f"{self.base}/viewer/loading.html?" + urlencode({"to": url, "title": title})
         with self.lock:
-            self.state.update(url=url, title=title, close=False, focus=focus)
+            self.state.update(url=url, title=title, close=False, focus=focus, uid=uid)
             self.state["seq"] += 1
 
     def request_close(self):
@@ -139,6 +147,60 @@ class LocalServer:
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _send_bytes(self, h, data, ctype):
+        h.send_response(200)
+        h.send_header("Content-Type", ctype)
+        h.send_header("Content-Length", str(len(data)))
+        h.send_header("Cache-Control", "no-store")
+        h.end_headers()
+        try:
+            h.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def _browser_image(self, path):
+        """PNG bytes for textures the browser can't show as-is (TIFF/TGA) or that are bigger than
+        the GPU accepts. None = serve the file unchanged."""
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in IMAGE_TYPES:
+            return None
+        key = (path, os.path.getmtime(path))
+        if key in self._img_cache:
+            return self._img_cache[key]
+        try:
+            from io import BytesIO
+            from PIL import Image
+            Image.MAX_IMAGE_PIXELS = None
+            with Image.open(path) as im:
+                too_big = max(im.size) > MAX_TEXTURE
+                if ext not in CONVERT_FOR_BROWSER and not too_big:
+                    return None
+                im.load()
+                if im.mode not in ("RGB", "RGBA"):
+                    im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+                if too_big:
+                    im.thumbnail((MAX_TEXTURE, MAX_TEXTURE))
+                buf = BytesIO()
+                im.save(buf, "PNG", compress_level=1)
+        except Exception:
+            return None
+        data = buf.getvalue()
+        self._img_cache = {key: data}          # keep only the latest one
+        return data
+
+    def _handle_post(self, h):
+        path = urlparse(h.path).path
+        if path == "/report":
+            try:
+                n = int(h.headers.get("Content-Length", 0))
+                data = json.loads(h.rfile.read(n).decode("utf-8", "replace"))
+                if self.on_report:
+                    self.on_report(data)
+            except Exception:
+                pass
+            return self._send_bytes(h, b"{}", "application/json")
+        self._err(h, 404)
+
     def _err(self, h, code):
         h.send_response(code)
         h.send_header("Content-Length", "0")
@@ -171,6 +233,10 @@ class LocalServer:
             target = os.path.join(root, parts[1])
             if not _inside(root, target):
                 return self._err(h, 403)
+            if os.path.isfile(target):
+                img = self._browser_image(target)
+                if img is not None:
+                    return self._send_bytes(h, img, "image/png")
             return self._send_file(h, target)
         self._err(h, 404)
 

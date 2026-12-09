@@ -43,6 +43,33 @@
 <div class="hint">drag: orbit · right-drag: pan · wheel: zoom · F: frame</div>
 <div id="load"><div class="msg" id="loadMsg">Loading…</div><div class="track"><div class="fill" id="fill"></div></div></div>
 
+<script>
+// Classic script so it runs before the module: catches errors from the very first line
+// (e.g. no WebGL) and tells the app what happened.
+window.__report = function (obj) {
+  var q = new URLSearchParams(location.search);
+  obj.name = q.get('name') || 'model';
+  try { fetch('/report', { method: 'POST', body: JSON.stringify(obj) }); } catch (e) {}
+};
+function __showErr(msg) {
+  window.__error = msg;
+  var l = document.getElementById('load'), m = document.getElementById('loadMsg');
+  if (l) l.classList.add('err');
+  if (m) m.textContent = msg;
+}
+addEventListener('error', function (e) {
+  if (window.__loaded || window.__reported) return;
+  window.__reported = true;
+  var msg = /WebGL/i.test(e.message) ? 'This PC\'s graphics driver refused WebGL - update the GPU driver.' : 'Viewer error: ' + e.message;
+  __showErr(msg); window.__report({ error: msg });
+});
+addEventListener('unhandledrejection', function (e) {
+  if (window.__loaded || window.__reported) return;
+  window.__reported = true;
+  var msg = 'Viewer error: ' + (e.reason && e.reason.message || e.reason);
+  __showErr(msg); window.__report({ error: msg });
+});
+</script>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -119,6 +146,7 @@ function stats(obj) {
     (textured ? 'textured' : (type === 'stl' || type === 'ply') ? 'no texture (format)'
                            : '<span style="color:#f5a524">no texture found</span>');
   window.__stats = { tris, verts, meshes, textured };
+  report({ loaded: true, tris, verts, textured });
 }
 
 function setupModel(obj) {
@@ -141,7 +169,10 @@ function setupModel(obj) {
   window.__loaded = true;
 }
 
+const report = window.__report;
+
 function fail(msg) {
+  window.__reported = true; report({ error: msg });
   const l = document.getElementById('load');
   l.classList.add('err');
   document.getElementById('loadMsg').textContent = msg;
@@ -151,7 +182,10 @@ function fail(msg) {
 
 function onProgress(e) {
   if (e.lengthComputable) document.getElementById('fill').style.width = (100 * e.loaded / e.total).toFixed(0) + '%';
-  document.getElementById('loadMsg').textContent = `Loading ${name} … ${(e.loaded / 1048576).toFixed(1)} MB`;
+  const done = e.lengthComputable && e.loaded >= e.total;
+  document.getElementById('loadMsg').textContent = done
+    ? `Building the mesh for ${name} … big scans can take a minute`
+    : `Loading ${name} … ${(e.loaded / 1048576).toFixed(1)} MB`;
 }
 
 async function load() {

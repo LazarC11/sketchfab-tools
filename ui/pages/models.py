@@ -204,6 +204,7 @@ class ModelsPage(Page):
         self.btn_reup = T.secondary(inner, "Reupload…", self.reupload_dialog, width=100)
         self.btn_rename = T.secondary(inner, "Rename…", self.rename_dialog, width=100)
         self.btn_edit = T.secondary(inner, "Edit details…", self.details_dialog, width=120)
+        self.btn_3d = T.secondary(inner, "Edit 3D settings ↗", self.edit_3d_selected, width=140)
         self.btn_more = T.secondary(inner, "More  ▾", self.more_menu, width=90)
         self.btn_delete = T.danger(inner, "Delete…", self.delete_selected, width=96, side="right")
         self.set_view(self.view.get())
@@ -377,7 +378,7 @@ class ModelsPage(Page):
         self.sel_label.configure(text=f"{n} selected" if n else "Nothing selected",
                                  text_color=C["text"] if n else C["faint"])
         st = "normal" if n else "disabled"
-        for b in (self.btn_rename, self.btn_edit, self.btn_delete, self.btn_view):
+        for b in (self.btn_rename, self.btn_edit, self.btn_delete, self.btn_view, self.btn_3d):
             b.configure(state=st)
         drafts = sum(1 for m in sel if is_draft(m))
         self.btn_publish.configure(state="normal" if drafts else "disabled",
@@ -409,6 +410,8 @@ class ModelsPage(Page):
             None,
             ("Log in to Sketchfab in the viewer (needed for drafts)", self.app.viewer.login),
             ("Open in browser", self.open_selected),
+            ("Edit 3D settings in browser", self.edit_3d_selected),
+            ("Edit properties in browser (price, license, labels)", self.properties_selected),
             ("Save thumbnails…", self.save_thumbnails),
             ("Export list as CSV…", self.export_csv),
         ])
@@ -612,6 +615,15 @@ class ModelsPage(Page):
                 c.download(url, os.path.join(dest, f"{safe_filename(m.get('name', ''))}_{m['uid'][:8]}{ext}"))
             ctx.log(f"Saved thumbnails to {dest}")
         self.app.run_task("Saving thumbnails", job)
+
+    def edit_3d_selected(self):
+        from core.sketchfab_api import edit_url
+        for m in self.selected()[:10]:
+            webbrowser.open(edit_url(m["uid"]))
+
+    def properties_selected(self):
+        for m in self.selected()[:10]:
+            webbrowser.open(m.get("viewerUrl") or f"https://sketchfab.com/3d-models/{m['uid']}")
 
     def open_selected(self):
         for m in self.selected()[:10]:
