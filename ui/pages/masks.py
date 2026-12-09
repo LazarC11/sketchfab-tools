@@ -36,11 +36,21 @@ class MasksPage(Page):
 
         c1 = T.Card(self, "Folders")
         c1.pack(fill="x")
+        r = T.hrow(c1.body)
+        self.mode = T.segmented(r, ["Masks to a folder", "Batch: photos + masks into a subfolder"],
+                                self.store.setting("mask_mode", "Masks to a folder"),
+                                command=lambda v: self._mode_changed())
         r = T.hrow(c1.body, pady=0)
         self.src = T.path_field(r, "Images", self.store.setting("mask_in", ""), width=400,
-                                on_pick=lambda p: self.store.set_setting("mask_in", p))
-        self.dst = T.path_field(r, "Masks output", self.store.setting("mask_out", ""), width=400,
+                                on_pick=lambda p: (self.store.set_setting("mask_in", p), self._mode_changed()))
+        self.dst_box = ctk.CTkFrame(r, fg_color="transparent")
+        self.dst_box.pack(side="left")
+        self.dst = T.path_field(self.dst_box, "Masks output", self.store.setting("mask_out", ""), width=400,
                                 on_pick=lambda p: self.store.set_setting("mask_out", p))
+        self.batch_box = ctk.CTkFrame(c1.body, fg_color="transparent")
+        self.subs = T.switch(self.batch_box, "Also every subfolder (one output per folder)",
+                             self.store.setting("mask_subs", False))
+        self.batch_note = T.muted(c1.body, "", 12, pady=(6, 0))
 
         c2 = T.Card(self, "Settings")
         c2.pack(fill="x", pady=12)
@@ -73,6 +83,30 @@ class MasksPage(Page):
 
         r = T.hrow(self, pady=(14, 0))
         T.primary(r, "Generate masks", self.start, width=160, side="right")
+        self._mode_changed()
+
+    def batch(self):
+        return self.mode.get().startswith("Batch")
+
+    def _mode_changed(self):
+        if self.batch():
+            self.dst_box.pack_forget()
+            self.batch_box.pack(fill="x", pady=(10, 0))
+            self.batch_note.pack(anchor="w", pady=(6, 0))
+            src = os.path.normpath(self.src.get().strip() or "Folder")
+            name = os.path.basename(src)
+            self.batch_note.configure(
+                text=f"Output: {name}{os.sep}{name}{os.sep} with each photo copied next to its IMG_0001.jpg.mask.png "
+                     "(RealityScan naming). Files with \"mask\" in the name are skipped.")
+            self.naming.configure(state="disabled")
+            self.hint.configure(text="Batch mode always uses RealityScan naming - drag the whole subfolder into "
+                                     "RealityScan and the masks link automatically.")
+        else:
+            self.batch_box.pack_forget()
+            self.batch_note.pack_forget()
+            self.hint.configure(text=HINTS[NAMING[self.naming.get()]])
+            self.dst_box.pack(side="left")
+            self.naming.configure(state="normal")
 
     def _cmd(self, extra):
         py = self.py.get().strip() or "python"
@@ -128,6 +162,8 @@ class MasksPage(Page):
                         rem = (msg["total"] - msg["i"]) * msg["sec_per_img"]
                         eta = f" · ~{int(rem // 60)}m {int(rem % 60):02d}s left"
                     q.put(("progress", msg["i"] / msg["total"], f"Masks {msg['i']}/{msg['total']}{eta}"))
+                elif t == "log":
+                    q.put(("log", msg.get("msg", "")))
                 elif t == "fail":
                     q.put(("log", f"  failed: {msg['name']}: {msg['msg']}"))
                 elif t == "done":
@@ -157,11 +193,13 @@ class MasksPage(Page):
         if not os.path.isdir(src):
             messagebox.showwarning("Sketchfab Tools", "Pick the image folder.")
             return
-        if not dst:
+        batch = self.batch()
+        if not dst and not batch:
             messagebox.showwarning("Sketchfab Tools", "Pick an output folder for the masks.")
             return
         for k, v in (("mask_in", src), ("mask_out", dst), ("mask_naming2", self.naming.get()),
-                     ("mask_model", self.model.get())):
+                     ("mask_model", self.model.get()), ("mask_mode", self.mode.get()),
+                     ("mask_subs", bool(self.subs.get()))):
             self.store.set_setting(k, v)
 
         def num(e, d):
@@ -169,7 +207,8 @@ class MasksPage(Page):
                 return str(int(e.get()))
             except ValueError:
                 return str(d)
-        args = ["--input", src, "--output", dst, "--model", self.model.get(), "--threshold", num(self.thr, 127),
+        args = ["--input", src] + (["--pack"] + (["--subfolders"] if self.subs.get() else []) if batch
+                                   else ["--output", dst]) + ["--model", self.model.get(), "--threshold", num(self.thr, 127),
                 "--dilate", num(self.grow, 5), "--naming", NAMING[self.naming.get()]]
         if self.invert.get():
             args.append("--invert")
