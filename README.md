@@ -26,15 +26,13 @@ Batch tools for Sketchfab and photogrammetry photo sets (RealityScan / Postshot)
 3. In `version.py` set `GITHUB_REPO = "LazarC11/sketchfab-tools"` (already set) (or type it in the app under Settings → Updates).
 
 ## Releasing a new version
-```
-git add .
-git commit -m "What changed"
-git tag v1.2.0
-git push && git push --tags
-```
-GitHub Actions (`.github/workflows/release.yml`) builds `SketchfabTools.exe` on Windows, checks it starts,
-and attaches it to a release named v1.2.0. Every installed copy shows an "Update now" banner on its next start
-(or via Settings → Check now). Updating downloads the new exe, swaps it in place (the old one is kept as
+1. Raise `__version__` in `version.py` (e.g. `"1.2.0"`).
+2. Commit and push to `main`.
+
+GitHub Actions (`.github/workflows/release.yml`) sees the new number, builds `SketchfabTools.exe` on Windows,
+checks it starts, runs the 3D viewer self-test, and publishes release `v1.2.0` with the exe attached.
+Pushes that don't change the number don't build anything. Every installed copy shows an "Update now" banner
+on its next start (or via Settings → Check now); updating swaps the exe in place (old one kept as
 `SketchfabTools.exe.bak`) and restarts.
 
 ## Adding a new tool
