@@ -13,11 +13,13 @@ from ui.pages.masks import MasksPage
 from ui.pages.models import ModelsPage
 from ui.pages.photos import PhotosPage
 from ui.pages.settings import SettingsPage
+from ui.pages.transfers import TransfersPage
 from ui.pages.upload import UploadPage
 
 PAGES = [
     ModelsPage,
     UploadPage,
+    TransfersPage,
     DraftsPage,
     PhotosPage,
     MasksPage,

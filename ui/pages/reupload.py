@@ -80,7 +80,6 @@ class ReuploadDialog:
         r = T.hrow(wrap, pady=0)
         T.secondary(r, "Add textures…", self.add_textures_to_selected, width=120)
         T.danger(r, "Remove", self.remove_selected, width=80)
-        self.wait = T.switch(r, "Wait for processing", on=True)
         self.go = T.primary(r, "Reupload", self.start, width=140, side="right")
         T.ghost(r, "Cancel", win.destroy, width=80, side="right")
         T.secondary(r, "Preview 3D", self.preview, width=110, side="right")
@@ -258,49 +257,57 @@ class ReuploadDialog:
         drafts = sum(1 for _, m in pairs if is_draft(m))
         msg = (f"Reupload {len(pairs)} model(s)?\n\n"
                f"• {len(pairs) - drafts} published, {drafts} draft(s) - drafts stay drafts\n"
-               "• Current files are replaced; URL, views, likes and 3D settings stay\n"
+               "• The new version replaces the current one right away; URL, views, likes and 3D settings stay\n"
                "• Check camera and annotations afterwards if orientation or scale changed")
         if warned:
             msg += f"\n\n{warned} row(s) have warnings - see the Note column."
         if not messagebox.askyesno(APP, msg, parent=self.win, icon="warning" if warned else "question"):
             return
-        wait = bool(self.wait.get())
         self.win.destroy()
-        self.app.run_task(f"Reuploading {len(pairs)} model(s)", self.job, pairs, wait,
-                          on_done=lambda r: self.page.fill())
+        self.app.run_task(f"Reuploading {len(pairs)} model(s)", self.job, pairs)
 
-    def job(self, ctx, pairs, wait):
+    def job(self, ctx, pairs):
         c = self.app.client(ctx)
+        tr = self.app.tracker
+        eids = [tr.new("reupload", m.get("name"), c.token, uid=m["uid"]) for _, m in pairs]
         ok = 0
-        for i, (it, m) in enumerate(pairs, 1):
-            name, uid = m.get("name"), m["uid"]
-            ctx.progress(i - 1, len(pairs), f"Packing {name}")
-            path, temp = prepare_upload_file(it)
-            try:
-                ctx.log(f"[{i}/{len(pairs)}] reuploading {name} ← {Path(it['path']).name} "
-                        f"({os.path.getsize(path) / 1048576:.1f} MB)")
-                ctx.progress(i - 0.6, len(pairs), f"Uploading {name}")
-                c.reupload(uid, path, keep_draft=bool(is_draft(m)))
-                ctx.ui(self.store.save_manifest, uid, material_names(it), it["files"])
-                ok += 1
-                if wait:
-                    ctx.progress(i - 0.3, len(pairs), f"Processing {name}")
-                    state = c.wait_processing(uid)
-                    ctx.log(f"   processing: {state}")
-                    detail = c.model(uid)
-                    keep = {k: detail[k] for k in ("thumbnails", "faceCount", "vertexCount", "publishedAt")
-                            if k in detail}
-                    ctx.ui(self.page.update_local, uid, **keep)
-                ctx.log(f"   done → {m.get('viewerUrl') or 'https://sketchfab.com/models/' + uid}")
-            except SketchfabError as e:
-                ctx.log(f"   FAILED: {e} {e.body}")
-                if e.status in (402, 403):
-                    ctx.log("   Stopping: looks like an account/plan limit.")
-                    break
-            finally:
-                if temp:
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
-        ctx.log(f"Reuploaded {ok}/{len(pairs)} model(s).")
+        try:
+            for i, ((it, m), eid) in enumerate(zip(pairs, eids), 1):
+                name, uid = m.get("name"), m["uid"]
+                tr.update(eid, phase="packing")
+                ctx.progress(i - 1, len(pairs), f"Packing {name}")
+                path, temp = prepare_upload_file(it)
+                try:
+                    ctx.log(f"[{i}/{len(pairs)}] reuploading {name} ← {Path(it['path']).name} "
+                            f"({os.path.getsize(path) / 1048576:.1f} MB)")
+                    track = tr.upload_progress(eid)
+
+                    def progress(sent, total, i=i, name=name, track=track):
+                        track(sent, total)
+                        ctx.progress(i - 1 + sent / max(total, 1), len(pairs),
+                                     f"Uploading {name} · {sent * 100 // max(total, 1)}%")
+                    c.reupload(uid, path, keep_draft=bool(is_draft(m)), progress=progress)
+                    ctx.ui(self.store.save_manifest, uid, material_names(it), it["files"])
+                    tr.watch(eid, uid)
+                    ctx.log("   uploaded - Sketchfab is processing it (see Transfers)")
+                    ok += 1
+                except SketchfabError as e:
+                    tr.update(eid, phase="failed", error=f"{e} {e.body}"[:300])
+                    ctx.log(f"   FAILED: {e} {e.body}")
+                    if e.status in (402, 403):
+                        ctx.log("   Stopping: looks like an account/plan limit.")
+                        for later in eids[i:]:
+                            tr.update(later, phase="cancelled")
+                        break
+                finally:
+                    if temp:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+        except BaseException:
+            for eid in eids:
+                if (tr.get(eid) or {}).get("phase") in ("queued", "packing", "uploading"):
+                    tr.update(eid, phase="cancelled")
+            raise
+        ctx.log(f"Sent {ok}/{len(pairs)} reupload(s); processing continues in the background (Transfers).")

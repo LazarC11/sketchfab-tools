@@ -62,6 +62,9 @@ class App(ctk.CTk):
         self.q = queue.Queue()
         from ui.viewer_manager import ViewerManager
         self.viewer = ViewerManager(self, BASE_DIR, FROZEN)
+        from core.tracker import Tracker
+        self.tracker = Tracker(lambda eid: self.q.put(("call", self._tracker_changed, (eid,))))
+        self._announced = set()
         self.task = None
         self.mask_proc = None
         self.models = []          # shared model list of the current account
@@ -161,6 +164,8 @@ class App(ctk.CTk):
                     ic.configure(fg_color=C["card"] if on else C["sidebar"])
             ic.bind("<Enter>", lambda e: ic_hover(True))
             ic.bind("<Leave>", lambda e: ic_hover(False))
+        b._base_title = cls.title
+        b._pad = "        " if glyph else "   "
         self.nav_buttons[cls.key] = b
 
     def _build_main(self):
@@ -402,6 +407,48 @@ class App(ctk.CTk):
             except Exception:
                 pass
         self.destroy()
+
+    # ------------------------------------------------------------ transfers
+    def set_nav_badge(self, key, n):
+        b = self.nav_buttons.get(key)
+        if b:
+            b.configure(text=f"{b._pad}{b._base_title}" + (f"  ({n})" if n else ""))
+
+    def _tracker_changed(self, eid):
+        self.set_nav_badge("transfers", self.tracker.active_count())
+        page = self.pages.get("transfers")
+        if page:
+            page.refresh()
+        e = self.tracker.get(eid) if eid else None
+        if not e:
+            return
+        if e["phase"] in ("done", "failed") and eid not in self._announced:
+            self._announced.add(eid)
+            from core.tracker import describe
+            self.log(f"{e['name']}: {describe(e)}")
+            if e["phase"] == "done" and e.get("detail"):
+                d = e["detail"]
+                keep = {k: d[k] for k in ("thumbnails", "faceCount", "vertexCount", "publishedAt", "name",
+                                          "viewerUrl") if k in d}
+                for m in self.models:
+                    if m["uid"] == e["uid"]:
+                        m.update(keep)
+                        break
+                else:
+                    if e["kind"] == "upload":
+                        self.models.insert(0, d)
+            for key in ("models", "drafts"):
+                p = self.pages.get(key)
+                if p and hasattr(p, "on_models_changed"):
+                    p.on_models_changed()
+            if self.tracker.active_count() == 0:
+                failed = sum(1 for x in self.tracker.all() if x["phase"] == "failed" and x["id"] in self._announced)
+                self.set_status("All transfers finished" + (f" · {failed} failed" if failed else ""),
+                                "error" if failed else "ok")
+        elif e["phase"] in ("uploading", "processing"):
+            p = self.pages.get("models")
+            if p and e.get("uid") and e["uid"] in getattr(p, "cards", {}):
+                p.cards[e["uid"]].show_progress(e)
 
     # ------------------------------------------------------------ updates
     def _after_update_cleanup(self):

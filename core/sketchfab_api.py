@@ -64,6 +64,64 @@ def best_thumbnail_url(model, max_width=None):
     return max(images, key=lambda i: i.get("width") or 0)["url"]
 
 
+class MultipartFile:
+    """multipart/form-data body that streams the file from disk and reports progress.
+    requests sends it with a Content-Length (it has __len__) and reads it in small chunks."""
+
+    def __init__(self, fields, file_field, file_path, progress=None, cancelled=None):
+        import uuid
+        b = uuid.uuid4().hex
+        pre = b""
+        for k, v in fields:
+            pre += (f"--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n").encode() + \
+                str(v).encode("utf-8") + b"\r\n"
+        fname = os.path.basename(file_path).replace('"', "_")
+        pre += (f"--{b}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{fname}\"\r\n"
+                "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+        self._pre, self._post = pre, f"\r\n--{b}--\r\n".encode()
+        self._size = os.path.getsize(file_path)
+        self._f = open(file_path, "rb")
+        self.content_type = f"multipart/form-data; boundary={b}"
+        self.total = len(self._pre) + self._size + len(self._post)
+        self.sent = 0
+        self._progress = progress
+        self._cancelled = cancelled or (lambda: False)
+        self._last = 0.0
+        self.cancelled_hit = False
+
+    def __len__(self):
+        return self.total
+
+    def read(self, n=-1):
+        if self._cancelled():
+            self.cancelled_hit = True
+            raise Cancelled()
+        if n is None or n < 0:
+            n = self.total
+        out = b""
+        if self.sent < len(self._pre):
+            out = self._pre[self.sent:self.sent + n]
+        if len(out) < n:
+            file_pos = self.sent + len(out) - len(self._pre)
+            if file_pos < self._size:
+                out += self._f.read(min(n - len(out), self._size - file_pos))
+        if len(out) < n:
+            post_pos = self.sent + len(out) - len(self._pre) - self._size
+            if post_pos >= 0:
+                out += self._post[post_pos:post_pos + n - len(out)]
+        self.sent += len(out)
+        if self._progress and (time.time() - self._last > 0.25 or self.sent >= self.total):
+            self._last = time.time()
+            self._progress(self.sent, self.total)
+        return out
+
+    def close(self):
+        try:
+            self._f.close()
+        except Exception:
+            pass
+
+
 class SketchfabClient:
     def __init__(self, token, log=None, cancelled=None):
         self.token = token
@@ -212,28 +270,31 @@ class SketchfabClient:
         return "failed", "gave up after retries"
 
     # ---------- upload ----------
-    def upload(self, file_path, name, description="", tags=None, publish=False,
-               private=False, inspectable=True, license_slug=None):
-        """POST /v3/models (multipart). Returns the new model uid."""
-        data = {
-            "name": name,
-            "description": description or "",
-            "isPublished": "true" if publish else "false",
-            "isInspectable": "true" if inspectable else "false",
-            "source": SOURCE,
-        }
-        if private:
-            data["private"] = "true"
-        if license_slug:
-            data["license"] = license_slug
-        tag_list = [t for t in (tags or []) if t]
-        if tag_list:
-            data["tags"] = tag_list  # requests sends a repeated "tags" field per item
+    def _send_file(self, method, url, fields, file_path, progress=None):
+        body = MultipartFile(fields, "modelFile", file_path, progress=progress, cancelled=self.cancelled)
         self._check_cancel()
-        with open(file_path, "rb") as f:
-            r = self.s.post(f"{API}/models", data=data,
-                            files={"modelFile": (os.path.basename(file_path), f)},
-                            timeout=(15, 1800))
+        try:
+            return self.s.request(method, url, data=body, headers={"Content-Type": body.content_type},
+                                  timeout=(15, 3600))
+        except Exception:
+            if body.cancelled_hit:
+                raise Cancelled()
+            raise
+        finally:
+            body.close()
+
+    def upload(self, file_path, name, description="", tags=None, publish=False,
+               private=False, inspectable=True, license_slug=None, progress=None):
+        """POST /v3/models (multipart). Returns the new model uid. progress(sent, total) while sending."""
+        fields = [("name", name), ("description", description or ""),
+                  ("isPublished", "true" if publish else "false"),
+                  ("isInspectable", "true" if inspectable else "false"), ("source", SOURCE)]
+        if private:
+            fields.append(("private", "true"))
+        if license_slug:
+            fields.append(("license", license_slug))
+        fields += [("tags", t) for t in (tags or []) if t]
+        r = self._send_file("POST", f"{API}/models", fields, file_path, progress)
         if r.status_code not in (200, 201):
             if looks_like_limit_error(r.status_code, r.text):
                 raise SketchfabError("Upload refused - limit reached?", r.status_code, r.text[:500])
@@ -249,20 +310,27 @@ class SketchfabClient:
                 pass
         return uid
 
-    def reupload(self, uid, file_path, keep_draft):
+    def reupload(self, uid, file_path, keep_draft, progress=None):
         """PUT /v3/models/{uid}: replace the model's file(s). URL, views, likes and 3D settings stay
         (settings per material name). The API's isPublished defaults to TRUE on reupload, so drafts
-        must explicitly send false or they'd get published."""
-        data = {"source": SOURCE}
+        must explicitly send false or they'd get published. The new version goes live right away."""
+        fields = [("source", SOURCE)]
         if keep_draft:
-            data["isPublished"] = "false"
-        self._check_cancel()
-        with open(file_path, "rb") as f:
-            r = self.s.put(f"{API}/models/{uid}", data=data,
-                           files={"modelFile": (os.path.basename(file_path), f)}, timeout=(15, 1800))
+            fields.append(("isPublished", "false"))
+        r = self._send_file("PUT", f"{API}/models/{uid}", fields, file_path, progress)
         if r.status_code not in (200, 201, 202, 204):
             raise SketchfabError(f"Reupload failed ({r.status_code})", r.status_code, r.text[:500])
         return True
+
+    def processing_state(self, uid):
+        """('PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | '', error text, full detail)"""
+        d = self.model(uid)
+        st = d.get("status") or {}
+        state = (st.get("processing") or "").upper()
+        err = st.get("error") or ""
+        if isinstance(err, dict):
+            err = err.get("message") or err.get("detail") or str(err)
+        return state, str(err), d
 
     def wait_processing(self, uid, timeout=1800):
         """Poll until processing succeeded/failed. Returns final processing state."""

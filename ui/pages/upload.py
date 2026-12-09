@@ -60,7 +60,6 @@ class UploadPage(Page):
         r = T.hrow(opt.body, pady=0)
         self.publish = T.switch(r, "Publish right away (uses credits)")
         self.private = T.switch(r, "Private (Pro)")
-        self.wait = T.switch(r, "Wait for processing", on=True)
         T.primary(r, "Upload all", lambda: self.start(False), width=120, side="right")
         T.secondary(r, "Upload selected", lambda: self.start(True), width=140, side="right")
         T.secondary(r, "Preview 3D", self.preview, width=110, side="right")
@@ -148,39 +147,56 @@ class UploadPage(Page):
                                                                   "Each view-only model uses a credit."):
             return
         o = dict(prefix=self.prefix.get(), tags=split_tags(self.tags.get()), desc=self.desc.get().strip(),
-                 publish=publish, private=bool(self.private.get()), wait=bool(self.wait.get()))
+                 publish=publish, private=bool(self.private.get()))
         self.store.set_setting("upload_tags", self.tags.get())
         self.store.set_setting("upload_desc", self.desc.get())
-        self.app.run_task(f"Uploading {len(items)} models", self.job, items, o,
-                          on_done=lambda r: self.app.load_models())
+        self.app.run_task(f"Uploading {len(items)} models", self.job, items, o)
 
     def job(self, ctx, items, o):
         c = self.app.client(ctx)
+        tr = self.app.tracker
+        names = [(o["prefix"] + it["name"]).strip() for it in items]
+        eids = [tr.new("upload", n, c.token) for n in names]       # whole queue visible in Transfers
         ok = 0
-        for i, it in enumerate(items, 1):
-            name = (o["prefix"] + it["name"]).strip()
-            ctx.progress(i - 1, len(items), f"Packing {name}")
-            path, temp = prepare_upload_file(it)
-            try:
-                ctx.log(f"[{i}/{len(items)}] uploading {name} ({human_size(os.path.getsize(path))}) …")
-                ctx.progress(i - 0.6, len(items), f"Uploading {name}")
-                uid = c.upload(path, name, o["desc"], o["tags"], publish=o["publish"], private=o["private"])
-                ctx.log(f"   uploaded → https://sketchfab.com/models/{uid}")
-                if uid:
-                    ctx.ui(self.store.save_manifest, uid, material_names(it), it["files"])
-                if o["wait"] and uid:
-                    ctx.progress(i - 0.3, len(items), f"Processing {name}")
-                    ctx.log(f"   processing: {c.wait_processing(uid)}")
-                ok += 1
-            except SketchfabError as e:
-                ctx.log(f"   FAILED: {e} {e.body}")
-                if e.status in (402, 403):
-                    ctx.log("   Stopping: looks like an account/plan limit.")
-                    break
-            finally:
-                if temp:
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+        try:
+            for i, (it, name, eid) in enumerate(zip(items, names, eids), 1):
+                tr.update(eid, phase="packing")
+                ctx.progress(i - 1, len(items), f"Packing {name}")
+                path, temp = prepare_upload_file(it)
+                try:
+                    ctx.log(f"[{i}/{len(items)}] uploading {name} ({human_size(os.path.getsize(path))}) …")
+                    track = tr.upload_progress(eid)
+
+                    def progress(sent, total, i=i, name=name, track=track):
+                        track(sent, total)
+                        ctx.progress(i - 1 + sent / max(total, 1), len(items),
+                                     f"Uploading {name} · {sent * 100 // max(total, 1)}%")
+                    uid = c.upload(path, name, o["desc"], o["tags"], publish=o["publish"], private=o["private"],
+                                   progress=progress)
+                    ctx.log(f"   uploaded → https://sketchfab.com/models/{uid} (processing - see Transfers)")
+                    if uid:
+                        ctx.ui(self.store.save_manifest, uid, material_names(it), it["files"])
+                        tr.watch(eid, uid)
+                    else:
+                        tr.update(eid, phase="failed", error="Sketchfab didn't return the new model's id")
+                    ok += 1
+                except SketchfabError as e:
+                    tr.update(eid, phase="failed", error=f"{e} {e.body}"[:300])
+                    ctx.log(f"   FAILED: {e} {e.body}")
+                    if e.status in (402, 403):
+                        ctx.log("   Stopping: looks like an account/plan limit.")
+                        for later in eids[i:]:
+                            tr.update(later, phase="cancelled")
+                        break
+                finally:
+                    if temp:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+        except BaseException:
+            for eid in eids:
+                if (tr.get(eid) or {}).get("phase") in ("queued", "packing", "uploading"):
+                    tr.update(eid, phase="cancelled")
+            raise
         ctx.log(f"Uploaded {ok}/{len(items)} model(s).")

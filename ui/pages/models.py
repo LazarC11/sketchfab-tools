@@ -111,6 +111,9 @@ class ModelCard(ctk.CTkFrame):
             faces = m.get("faceCount")
             extra = f"  ·  {faces / 1000:.0f}k faces" if isinstance(faces, int) else ""
             self.meta.configure(text=f"{views} views{extra}", text_color=C["muted"])
+        running = self.page.app.tracker.active_for(self.uid)
+        if running:
+            self.show_progress(running)
         path = self.page.thumbs.get(m, lambda p, u=self.uid: self.page.app.q.put(
             ("call", self.page.thumb_ready, (u, p))))
         if path:
@@ -127,6 +130,15 @@ class ModelCard(ctk.CTkFrame):
 
     def set_selected(self, on):
         self.configure(border_color=C["accent"] if on else C["card2"])
+
+    def show_progress(self, e):
+        if e["phase"] == "uploading":
+            txt = f"UPLOADING  {e['pct'] * 100:.0f}%"
+        elif e["phase"] == "processing":
+            txt = "PROCESSING ON SKETCHFAB…"
+        else:
+            txt = "WAITING TO UPLOAD"
+        self.meta.configure(text=txt, text_color=C["accent"])
 
 
 class ModelsPage(Page):

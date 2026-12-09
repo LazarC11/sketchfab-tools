@@ -6,6 +6,7 @@ Batch tools for Sketchfab and photogrammetry photo sets (RealityScan / Postshot)
 | --- | --- |
 | Models | All models and drafts as a thumbnail grid (like your Sketchfab profile) or a list. Search, filter, sort (newest, oldest, name, most viewed, drafts expiring). Double-click or "View 3D" opens the 3D viewer. Multi-select to publish, rename, edit description/tags, delete. "More" has thumbnails, CSV export and the viewer login. |
 | Upload | Batch upload from a folder (each file or each subfolder = one model). OBJs are zipped with MTL + textures. Uploads as drafts by default. "Preview 3D" (or double-click) shows the local file offline before uploading. "Add textures…" bundles extra images, "Remove from list" (or Delete) drops items before uploading. |
+| Transfers | Every upload and reupload: packing, upload progress (%/MB), then Sketchfab's processing (queued → processing → done, or failed with Sketchfab's error). Processing is watched in the background so the app stays usable; finished models get their new thumbnail and face count. The sidebar shows how many are running. |
 | Publish drafts | Publishes oldest drafts first until the monthly credits run out; shows how many expire soon. |
 | Photos | Batch rename with preview and undo (RAW+JPG pairs, masks and .xmp follow their photo) and a blur check. |
 | Masks | rembg/BiRefNet masks with Postshot or RealityScan naming, run in your own CUDA-enabled Python. |
@@ -51,6 +52,8 @@ Models → **Reupload…**. Select one model and pick a file, or pick a folder a
 name (`Glava 1.obj` → "Glava 1"). URL, views, likes and 3D settings stay; reuploads don't use credits; drafts
 stay drafts. Settings are kept per material name, so the table warns when a file's material names differ from
 what the app last uploaded for that model. "Preview 3D" shows the new version before sending.
+A reupload through the API goes live as soon as Sketchfab has processed it (no "Check Model" step);
+if processing fails, Sketchfab keeps the previous version. Follow it on the Transfers page.
 **Files…** takes the model and its texture(s) together (Ctrl-click both); they're zipped into one upload.
 For OBJ the MTL inside the zip is pointed at the new texture (your file on disk isn't changed) and the
 material name stays, so 3D settings are kept. An OBJ without an MTL gets one, plus the `mtllib` line, inside
