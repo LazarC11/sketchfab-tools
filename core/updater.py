@@ -83,27 +83,99 @@ def update_target():
     return sys.executable  # path of the running .exe when frozen
 
 
-def _ps_quote(s):
-    return "'" + s.replace("'", "''") + "'"
-
-
 def replace_and_restart(new_exe):
-    """Start a hidden PowerShell that waits for this app to exit, swaps the exe
-    (keeping a .bak of the old one) and starts the new version. Caller must quit the app."""
-    cur = update_target()
-    script = (
-        f"$p={os.getpid()}; Wait-Process -Id $p -ErrorAction SilentlyContinue; "
-        f"$cur={_ps_quote(cur)}; $new={_ps_quote(new_exe)}; "
-        "Copy-Item -LiteralPath $cur -Destination ($cur + '.bak') -Force -ErrorAction SilentlyContinue; "
-        "for($i=0;$i -lt 40;$i++){ try { Move-Item -LiteralPath $new -Destination $cur -Force -ErrorAction Stop; break }"
-        " catch { Start-Sleep -Milliseconds 500 } }; "
-        "Start-Process -FilePath $cur"
-    )
-    enc = base64.b64encode(script.encode("utf-16-le")).decode()
-    flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
-    subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                      "-EncodedCommand", enc], creationflags=flags, close_fds=True)
-    return script
+    """Start the downloaded exe in 'finish update' mode and let the caller quit.
+
+    The new exe waits for this app (and PyInstaller's launcher process) to exit, keeps the old
+    exe as .bak, copies itself over it and starts it. No PowerShell/batch helper involved:
+    hidden encoded PowerShell is exactly what antivirus blocks."""
+    args = [new_exe, "--finish-update", update_target(), str(os.getpid()), str(os.getppid())]
+    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen(args, creationflags=flags if sys.platform == "win32" else 0, close_fds=True,
+                     cwd=os.path.dirname(new_exe))
+    return args
+
+
+def _log(msg):
+    try:
+        from core.accounts import config_dir
+        import time
+        with open(config_dir() / "update.log", "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:
+        pass
+
+
+def _wait_pid(pid, timeout=60):
+    if pid <= 0:
+        return True
+    if sys.platform == "win32":
+        import ctypes
+        SYNCHRONIZE = 0x00100000
+        h = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+        if not h:
+            return True          # already gone
+        try:
+            return ctypes.windll.kernel32.WaitForSingleObject(h, int(timeout * 1000)) == 0
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def finish_update(argv):
+    """Runs inside the NEW exe: --finish-update <target exe> <app pid> <launcher pid> [--no-launch] [--source F]"""
+    import shutil
+    import time
+    i = argv.index("--finish-update")
+    target, pids = argv[i + 1], [int(x) for x in argv[i + 2:i + 4]]
+    source = argv[argv.index("--source") + 1] if "--source" in argv else sys.executable
+    _log(f"finish-update: {source} -> {target}, waiting for {pids}")
+    for pid in pids:
+        if not _wait_pid(pid):
+            _log(f"  process {pid} still running after 60 s, trying anyway")
+    time.sleep(0.5)
+    backup = target + ".bak"
+    ok = False
+    for attempt in range(60):            # antivirus or the old launcher can hold the file briefly
+        try:
+            if os.path.exists(target):
+                os.replace(target, backup)
+            shutil.copy2(source, target)
+            ok = True
+            break
+        except OSError as e:
+            if attempt in (0, 10, 30):
+                _log(f"  attempt {attempt + 1}: {e}")
+            if not os.path.exists(target) and os.path.exists(backup):
+                try:
+                    os.replace(backup, target)   # put the old one back before retrying
+                except OSError:
+                    pass
+            time.sleep(0.5)
+    _log("  replaced" if ok else "  FAILED to replace - starting the old version")
+    if ok:
+        try:
+            from core.accounts import config_dir
+            import json
+            (config_dir() / "updated.json").write_text(json.dumps({"from": target}), encoding="utf-8")
+        except Exception:
+            pass
+    if "--no-launch" not in argv:
+        try:
+            flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0
+            subprocess.Popen([target], cwd=os.path.dirname(target), creationflags=flags, close_fds=True)
+            _log("  started " + target)
+        except OSError as e:
+            _log(f"  could not start {target}: {e}")
+    return 0 if ok else 1
 
 
 def download_dir():

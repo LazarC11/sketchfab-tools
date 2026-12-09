@@ -91,6 +91,7 @@ class App(ctk.CTk):
         self.after(80, self._drain_queue)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.log(f"{APP_TITLE} {__version__} ready.")
+        self._after_update_cleanup()
         if self.store.setting("auto_update", True) and self.repo():
             self.after(1500, lambda: self.check_updates(silent=True))
 
@@ -403,6 +404,23 @@ class App(ctk.CTk):
         self.destroy()
 
     # ------------------------------------------------------------ updates
+    def _after_update_cleanup(self):
+        import os
+        import shutil
+        from core.accounts import config_dir
+        marker = config_dir() / "updated.json"
+        if marker.exists():
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+            self.set_status(f"Updated to v{__version__}", "ok")
+            self.log(f"Updated to v{__version__}. The previous version is kept as {sys.executable}.bak")
+        try:  # leftover downloads from earlier updates
+            shutil.rmtree(updater.download_dir(), ignore_errors=True)
+        except Exception:
+            pass
+
     def repo(self):
         return (self.store.setting("github_repo") or GITHUB_REPO or "").strip()
 
