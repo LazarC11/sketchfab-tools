@@ -34,7 +34,21 @@ class ViewerManager:
         return self.server
 
     def is_open(self):
-        return self.proc is not None and self.proc.poll() is None
+        """Process alive AND the window is still polling us (a window polls every 0.4 s)."""
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        import time
+        started = getattr(self, "_started_at", 0)
+        if time.time() - started < 20:          # still starting up (the exe unpacks first)
+            return True
+        if time.time() - self._server().last_poll > 3:
+            self.app.log("3D viewer stopped responding - restarting it.")
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+            return False
+        return True
 
     def _spawn(self):
         try:
@@ -55,6 +69,8 @@ class ViewerManager:
         except OSError as e:
             messagebox.showerror("Sketchfab Tools", f"Couldn't start the 3D viewer: {e}")
             return False
+        import time
+        self._started_at = time.time()
         self.app.after(5000, self._check_started)
         return True
 

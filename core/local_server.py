@@ -42,6 +42,7 @@ class LocalServer:
         self.lock = threading.Lock()
         self.httpd = None
         self.port = None
+        self.last_poll = 0.0     # when the viewer window last asked for /state
 
     # ---------------------------------------------------------- lifecycle
     def start(self):
@@ -73,6 +74,10 @@ class LocalServer:
 
     # ---------------------------------------------------------- state for the viewer window
     def set_view(self, url, title, focus=True):
+        """Every view goes through the local loading page first, so the window shows
+        'Loading <name>…' immediately, then switches to the real page."""
+        if self.port and not url.startswith(self.base + "/viewer/index.html"):
+            url = f"{self.base}/viewer/loading.html?" + urlencode({"to": url, "title": title})
         with self.lock:
             self.state.update(url=url, title=title, close=False, focus=focus)
             self.state["seq"] += 1
@@ -137,6 +142,8 @@ class LocalServer:
     def _handle(self, h):
         path = unquote(urlparse(h.path).path)
         if path == "/state":
+            import time
+            self.last_poll = time.time()
             with self.lock:
                 body = json.dumps(self.state).encode()
             h.send_response(200)

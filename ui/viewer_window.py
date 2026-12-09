@@ -29,6 +29,7 @@ def _bring_to_front(win):
 
 
 def main(argv):
+    import os
     import traceback
     print(f"viewer starting: python {sys.version.split()[0]}, frozen={getattr(sys, 'frozen', False)}", flush=True)
     try:
@@ -47,11 +48,19 @@ def main(argv):
     win = webview.create_window(state.get("title") or "Viewer", state.get("url") or "about:blank",
                                 width=1200, height=820, background_color="#141519", text_select=False)
 
+    closed = threading.Event()
+    try:
+        win.events.closed += lambda: closed.set()
+    except Exception:
+        pass
+
     def poll():
         _bring_to_front(win)
         seq, fails = state["seq"], 0
-        while True:
+        while not closed.is_set():
             time.sleep(0.4)
+            if closed.is_set():
+                break
             try:
                 s = _get_state(control)
                 fails = 0
@@ -79,7 +88,12 @@ def main(argv):
         webview.start(poll, private_mode=False, storage_path=storage)
     except Exception:
         print("ERROR: the viewer window could not start\n" + traceback.format_exc(), flush=True)
-        sys.exit(4)
+        os._exit(4)
+    # Window closed: end the process right away. The poll thread is a normal (non-daemon)
+    # thread, so without this the process would linger with no window and the app would
+    # think the viewer is still open.
+    print("viewer closed", flush=True)
+    os._exit(0)
 
 
 def selftest(argv):

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Loading…</title>
+<style>
+  html,body { margin:0; height:100%; background:#141519; color:#e9eaee; font:14px "Segoe UI", system-ui, sans-serif; }
+  .box { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; }
+  .spin { width:34px; height:34px; border:3px solid #25272e; border-top-color:#4f8cff; border-radius:50%; animation:r .8s linear infinite; }
+  @keyframes r { to { transform:rotate(360deg); } }
+  .t { font-size:16px; font-weight:600; }
+  .u { color:#8d919c; font-size:12px; max-width:80vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+</style>
+</head>
+<body>
+<div class="box"><div class="spin"></div><div class="t" id="t">Loading…</div><div class="u" id="u"></div></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const to = q.get('to') || '';
+  document.getElementById('t').textContent = 'Loading ' + (q.get('title') || '').replace(/ - Sketchfab Tools$/, '') + '…';
+  document.getElementById('u').textContent = to;
+  document.title = q.get('title') || 'Loading…';
+  if (/^https?:\/\//.test(to)) setTimeout(() => location.replace(to), 150);
+</script>
+</body>
+</html>
