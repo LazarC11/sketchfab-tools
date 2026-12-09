@@ -21,6 +21,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -54,6 +58,7 @@ jobs:
     needs: check
     if: needs.check.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 
@@ -101,7 +106,9 @@ jobs:
           $t = Join-Path $d "SketchfabTools.exe"
           Copy-Item dist\SketchfabTools.exe (Join-Path $d "new.exe")
           Set-Content $t "pretend this is the old version"
-          $p = Start-Process (Join-Path $d "new.exe") -ArgumentList "--finish-update","`"$t`"","0","0" -PassThru -Wait
+          # not -Wait: that also waits for the app the helper starts at the end (which keeps running)
+          $p = Start-Process (Join-Path $d "new.exe") -ArgumentList "--finish-update","`"$t`"","0","0" -PassThru
+          if (!$p.WaitForExit(180000)) { Write-Error "finish-update did not finish in 3 min"; exit 1 }
           Get-Content "$env:APPDATA\SketchfabTools\update.log"
           if ($p.ExitCode -ne 0) { Write-Error "finish-update failed ($($p.ExitCode))"; exit 1 }
           if ((Get-FileHash $t).Hash -ne (Get-FileHash dist\SketchfabTools.exe).Hash) { Write-Error "exe was not replaced"; exit 1 }
