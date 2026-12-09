@@ -1,0 +1,8 @@
+customtkinter>=5.2
+requests>=2.31
+pillow>=10
+opencv-python>=4.8
+numpy>=1.26
+pywebview>=5.0
+# Mask generator (installed in the Python the Masks tab uses, not bundled in the exe):
+#   pip install "rembg[gpu,cli]"

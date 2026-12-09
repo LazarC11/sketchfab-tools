@@ -1,0 +1,80 @@
+# Builds SketchfabTools.exe on Windows and publishes it as a GitHub Release.
+#
+# Release a new version:
+#   git tag v1.2.0
+#   git push --tags
+# The app (Settings -> Updates, or the banner on start) then offers the update.
+#
+# "Run workflow" on the Actions tab builds a test exe without releasing it.
+
+name: Build & release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Stamp version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          (Get-Content version.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" | Set-Content version.py -Encoding utf8
+          Get-Content version.py
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name SketchfabTools --icon icon.ico
+          --collect-data customtkinter
+          --add-data "core/mask_worker.py;core"
+          --add-data "icon.ico;."
+          --add-data "ui/viewer;ui/viewer"
+          --collect-all webview
+          --collect-all pythonnet
+          --collect-all clr_loader
+          app.py
+
+      - name: Smoke test (exe starts and imports everything)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\SketchfabTools.exe -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { Write-Error "exe exited early with code $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+
+      - name: Viewer self-test (WebView2 + bundled three.js render a cube)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\SketchfabTools.exe -ArgumentList "--viewer-selftest" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Write-Output "::warning::3D viewer self-test failed (exit $($p.ExitCode))"; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SketchfabTools
+          path: dist/SketchfabTools.exe
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/SketchfabTools.exe
+          generate_release_notes: true

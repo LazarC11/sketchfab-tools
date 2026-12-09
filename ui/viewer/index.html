@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preview</title>
+<style>
+  :root { --bg:#141519; --panel:#1c1d23; --panel2:#25272e; --text:#e9eaee; --muted:#8d919c; --accent:#4f8cff; --danger:#e5484d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px "Segoe UI", system-ui, sans-serif; overflow:hidden; }
+  #c { position:fixed; inset:0; display:block; width:100%; height:100%; }
+  .bar { position:fixed; left:12px; right:12px; top:12px; display:flex; gap:8px; align-items:center; pointer-events:none; }
+  .bar > * { pointer-events:auto; }
+  .title { font-weight:600; font-size:14px; padding:7px 12px; background:rgba(28,29,35,.85); border-radius:6px; max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .spacer { flex:1; }
+  button { background:rgba(37,39,46,.9); color:var(--text); border:0; border-radius:6px; padding:7px 11px; font:inherit; cursor:pointer; }
+  button:hover { background:#2d2f37; }
+  button.on { background:var(--accent); color:#fff; }
+  .stats { position:fixed; left:12px; bottom:12px; padding:7px 12px; background:rgba(28,29,35,.85); border-radius:6px; color:var(--muted); }
+  .stats b { color:var(--text); font-weight:600; }
+  .hint { position:fixed; right:12px; bottom:12px; color:var(--muted); background:rgba(28,29,35,.85); padding:7px 12px; border-radius:6px; }
+  #load { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; background:var(--bg); }
+  #load .track { width:280px; height:4px; background:var(--panel2); border-radius:2px; overflow:hidden; }
+  #load .fill { height:100%; width:0; background:var(--accent); transition:width .15s; }
+  #load .msg { color:var(--muted); }
+  #load.err .msg { color:var(--danger); max-width:520px; text-align:center; line-height:1.5; }
+</style>
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="bar">
+  <div class="title" id="title">Preview</div>
+  <div class="spacer"></div>
+  <button id="bTex" class="on" title="T">Texture</button>
+  <button id="bWire" title="W">Wireframe</button>
+  <button id="bUp" title="U">Z-up → Y-up</button>
+  <button id="bBg" title="B">Light bg</button>
+  <button id="bReset" title="R / double-click">Reset view</button>
+</div>
+<div class="stats" id="stats"></div>
+<div class="hint">drag: orbit · right-drag: pan · wheel: zoom · F: frame</div>
+<div id="load"><div class="msg" id="loadMsg">Loading…</div><div class="track"><div class="fill" id="fill"></div></div></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const q = new URLSearchParams(location.search);
+const url = q.get('model');
+const type = (q.get('type') || url?.split('?')[0].split('.').pop() || '').toLowerCase();
+const name = q.get('name') || decodeURIComponent((url || '').split('/').pop());
+document.getElementById('title').textContent = name;
+document.title = name + ' - Preview';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.NeutralToneMapping;
+const scene = new THREE.Scene();
+const BG_DARK = new THREE.Color(0x141519), BG_LIGHT = new THREE.Color(0xdcdde2);
+scene.background = BG_DARK;
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(3, 5, 4);
+scene.add(sun, new THREE.HemisphereLight(0xffffff, 0x404040, 0.6));
+
+const camera = new THREE.PerspectiveCamera(40, 1, 0.001, 1e6);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.screenSpacePanning = true;
+
+const root = new THREE.Group();
+scene.add(root);
+let model = null;
+const originals = new Map();   // mesh -> original material(s)
+const plain = new THREE.MeshStandardMaterial({ color: 0x9a9ca4, roughness: 0.9, metalness: 0 });
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+function frame() {
+  if (!model) return;
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3()).length() || 1;
+  const center = box.getCenter(new THREE.Vector3());
+  controls.target.copy(center);
+  const dist = size / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 0.9;
+  camera.position.copy(center).add(new THREE.Vector3(0.6, 0.45, 1).normalize().multiplyScalar(dist));
+  camera.near = size / 1000; camera.far = size * 100;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+
+function stats(obj) {
+  let tris = 0, verts = 0, meshes = 0, textured = false;
+  obj.traverse(o => {
+    if (!o.isMesh) return;
+    meshes++;
+    const g = o.geometry;
+    verts += g.attributes.position.count;
+    tris += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    if (mats.some(m => m && m.map)) textured = true;
+  });
+  const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e3 ? (n / 1e3).toFixed(1) + ' k' : String(Math.round(n));
+  document.getElementById('stats').innerHTML =
+    `<b>${fmt(tris)}</b> triangles · <b>${fmt(verts)}</b> vertices · ${meshes} mesh${meshes === 1 ? '' : 'es'} · ` +
+    (textured ? 'textured' : (type === 'stl' || type === 'ply') ? 'no texture (format)'
+                           : '<span style="color:#f5a524">no texture found</span>');
+  window.__stats = { tris, verts, meshes, textured };
+}
+
+function setupModel(obj) {
+  model = obj;
+  obj.traverse(o => {
+    if (o.isMesh) {
+      originals.set(o, o.material);
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach(m => { if (m) { m.side = THREE.DoubleSide; if (m.map) m.map.colorSpace = THREE.SRGBColorSpace; } });
+      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    }
+  });
+  root.add(obj);
+  // center at origin so rotations behave
+  const box = new THREE.Box3().setFromObject(obj);
+  obj.position.sub(box.getCenter(new THREE.Vector3()));
+  stats(obj);
+  frame();
+  document.getElementById('load').style.display = 'none';
+  window.__loaded = true;
+}
+
+function fail(msg) {
+  const l = document.getElementById('load');
+  l.classList.add('err');
+  document.getElementById('loadMsg').textContent = msg;
+  document.querySelector('#load .track').style.display = 'none';
+  window.__error = msg;
+}
+
+function onProgress(e) {
+  if (e.lengthComputable) document.getElementById('fill').style.width = (100 * e.loaded / e.total).toFixed(0) + '%';
+  document.getElementById('loadMsg').textContent = `Loading ${name} … ${(e.loaded / 1048576).toFixed(1)} MB`;
+}
+
+async function load() {
+  if (!url) return fail('No model given.');
+  const onErr = e => fail('Could not load this file: ' + (e?.message || e));
+  const base = url.substring(0, url.lastIndexOf('/') + 1);
+  try {
+    if (type === 'obj') {
+      const { OBJLoader } = await import('three/addons/loaders/OBJLoader.js');
+      const { MTLLoader } = await import('three/addons/loaders/MTLLoader.js');
+      const loader = new OBJLoader();
+      const mtl = q.get('mtl');
+      if (mtl) {
+        try {
+          const mats = await new MTLLoader().setResourcePath(base).loadAsync(mtl);
+          mats.preload();
+          loader.setMaterials(mats);
+        } catch (e) { console.warn('MTL failed', e); }
+      }
+      loader.load(url, setupModel, onProgress, onErr);
+    } else if (type === 'glb' || type === 'gltf') {
+      const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+      new GLTFLoader().load(url, g => setupModel(g.scene), onProgress, onErr);
+    } else if (type === 'fbx') {
+      const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
+      new FBXLoader().load(url, setupModel, onProgress, onErr);
+    } else if (type === 'stl' || type === 'ply') {
+      const mod = type === 'stl' ? await import('three/addons/loaders/STLLoader.js')
+                                 : await import('three/addons/loaders/PLYLoader.js');
+      const L = type === 'stl' ? mod.STLLoader : mod.PLYLoader;
+      new L().load(url, geo => {
+        geo.computeVertexNormals();
+        const mat = geo.attributes.color
+          ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 })
+          : plain.clone();
+        setupModel(new THREE.Mesh(geo, mat));
+      }, onProgress, onErr);
+    } else {
+      fail(`Preview doesn't support .${type} files (supported: OBJ, GLB, GLTF, FBX, STL, PLY).`);
+    }
+  } catch (e) { onErr(e); }
+}
+load();
+
+// ---------- toolbar
+let texOn = true, wireOn = false, zUp = false, light = false;
+const bTex = document.getElementById('bTex'), bWire = document.getElementById('bWire'),
+      bUp = document.getElementById('bUp'), bBg = document.getElementById('bBg');
+function applyMaterials() {
+  originals.forEach((orig, mesh) => {
+    mesh.material = texOn ? orig : plain;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mats.forEach(m => { m.wireframe = wireOn; });
+  });
+  bTex.classList.toggle('on', texOn);
+  bWire.classList.toggle('on', wireOn);
+}
+bTex.onclick = () => { texOn = !texOn; applyMaterials(); };
+bWire.onclick = () => { wireOn = !wireOn; applyMaterials(); };
+bUp.onclick = () => { zUp = !zUp; root.rotation.x = zUp ? -Math.PI / 2 : 0; bUp.classList.toggle('on', zUp); frame(); };
+bBg.onclick = () => { light = !light; scene.background = light ? BG_LIGHT : BG_DARK; bBg.classList.toggle('on', light); };
+document.getElementById('bReset').onclick = frame;
+canvas.addEventListener('dblclick', frame);
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 't') bTex.click(); else if (k === 'w') bWire.click(); else if (k === 'u') bUp.click();
+  else if (k === 'b') bBg.click(); else if (k === 'r' || k === 'f') frame();
+});
+
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+# Sketchfab Tools
+
+Batch tools for Sketchfab and photogrammetry photo sets (RealityScan / Postshot).
+
+| Page | What it does |
+| --- | --- |
+| Models | All models and drafts as a thumbnail grid (like your Sketchfab profile) or a list. Search, filter, sort (newest, oldest, name, most viewed, drafts expiring). Double-click or "View 3D" opens the 3D viewer. Multi-select to publish, rename, edit description/tags, delete. "More" has thumbnails, CSV export and the viewer login. |
+| Upload | Batch upload from a folder (each file or each subfolder = one model). OBJs are zipped with MTL + textures. Uploads as drafts by default. "Preview 3D" (or double-click) shows the local file offline before uploading. |
+| Publish drafts | Publishes oldest drafts first until the monthly credits run out; shows how many expire soon. |
+| Photos | Batch rename with preview and undo (RAW+JPG pairs, masks and .xmp follow their photo) and a blur check. |
+| Masks | rembg/BiRefNet masks with Postshot or RealityScan naming, run in your own CUDA-enabled Python. |
+| Accounts | Several Sketchfab accounts; tokens encrypted with Windows DPAPI. |
+| Settings | Updates from GitHub, interface size, data folder. |
+
+## One-time GitHub setup
+1. Create a new repository on GitHub (e.g. `sketchfab-tools`, public).
+2. In this folder:
+   ```
+   git init
+   git add .
+   git commit -m "Sketchfab Tools 1.1.0"
+   git branch -M main
+   git remote add origin https://github.com/LazarC11/sketchfab-tools.git
+   git push -u origin main
+   ```
+3. In `version.py` set `GITHUB_REPO = "LazarC11/sketchfab-tools"` (already set) (or type it in the app under Settings → Updates).
+
+## Releasing a new version
+```
+git add .
+git commit -m "What changed"
+git tag v1.2.0
+git push && git push --tags
+```
+GitHub Actions (`.github/workflows/release.yml`) builds `SketchfabTools.exe` on Windows, checks it starts,
+and attaches it to a release named v1.2.0. Every installed copy shows an "Update now" banner on its next start
+(or via Settings → Check now). Updating downloads the new exe, swaps it in place (the old one is kept as
+`SketchfabTools.exe.bak`) and restarts.
+
+## Adding a new tool
+1. Copy `ui/pages/_template.py` to `ui/pages/my_tool.py` and fill in `build()`.
+2. Add it to `PAGES` in `ui/pages/__init__.py`.
+3. Release as above.
+
+Long-running work goes through `self.app.run_task(title, fn)`: `fn(ctx)` runs in the background and can call
+`ctx.log()`, `ctx.progress(done, total, text)` and check `ctx.cancelled()`.
+
+## Building locally
+`build.bat` makes `dist\SketchfabTools.exe`; `run.bat` runs from source.
+
+## Reupload (new mesh or texture for an existing model)
+Models → **Reupload…**. Select one model and pick a file, or pick a folder and files are matched to models by
+name (`Glava 1.obj` → "Glava 1"). URL, views, likes and 3D settings stay; reuploads don't use credits; drafts
+stay drafts. Settings are kept per material name, so the table warns when a file's material names differ from
+what the app last uploaded for that model. "Preview 3D" shows the new version before sending.
+For a texture-only change, reupload the same OBJ + MTL with the new texture.
+
+## 3D viewer
+- One viewer window that follows your selection (Edge WebView2, built into Windows 10/11).
+- Published models use Sketchfab's embed viewer. Drafts can't be embedded, so they open the model page:
+  log in once via Models → More → "Log in to Sketchfab in the viewer"; the login is remembered.
+- Local files (OBJ+MTL+textures, GLB/GLTF, FBX, STL, PLY) are previewed offline with a bundled three.js
+  viewer: texture/wireframe toggles, Z-up fix, triangle and vertex counts.
+- Lighting, materials and the thumbnail still have to be set in Sketchfab's 3D editor (not in the API).
+
+## Notes
+- Keep the exe somewhere you can write to (Desktop, Documents, `C:\Tools`), not Program Files, so it can update itself.
+- Windows SmartScreen may warn the first time because the exe isn't code-signed: More info → Run anyway.
+- Masks need `pip install "rembg[gpu,cli]"` in the Python set on the Masks page.
+- Custom thumbnails can't be set through Sketchfab's API; the app downloads the current ones.
