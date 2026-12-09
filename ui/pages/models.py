@@ -43,34 +43,64 @@ SORTS = {
 
 
 class ModelCard(ctk.CTkFrame):
-    """Thumbnail card for the grid view."""
-    W, H = 232, 131
-    _placeholder = None
+    """Thumbnail card for the grid view. Width is set by the page so 4 cards fill a row."""
+    COLS = 4
+    _placeholders = {}
 
-    def __init__(self, master, page, model):
-        super().__init__(master, fg_color=C["card2"], corner_radius=6, border_width=2, border_color=C["card2"],
-                         width=self.W + 4)
+    @staticmethod
+    def height_for(w):
+        return int(w * 9 / 16)
+
+    @classmethod
+    def placeholder(cls, w, h):
+        if (w, h) not in cls._placeholders:
+            from PIL import Image
+            cls._placeholders[(w, h)] = ctk.CTkImage(Image.new("RGB", (32, 18), "#2d2f37"), size=(w, h))
+        return cls._placeholders[(w, h)]
+
+    def __init__(self, master, page, model, w):
+        super().__init__(master, fg_color=C["card2"], corner_radius=6, border_width=2, border_color=C["card2"])
         self.page = page
         self.uid = model["uid"]
-        if ModelCard._placeholder is None:
-            from PIL import Image
-            ModelCard._placeholder = ctk.CTkImage(Image.new("RGB", (self.W, self.H), "#2d2f37"), size=(self.W, self.H))
-        self.img = ctk.CTkLabel(self, text="", image=ModelCard._placeholder, width=self.W, height=self.H)
+        self.w = w
+        self._ctkimg = None
+        self._full_name = ""
+        h = self.height_for(w)
+        self.img = ctk.CTkLabel(self, text="", image=self.placeholder(w, h), width=w, height=h)
         self.img.pack(padx=2, pady=(2, 0))
         self.name = ctk.CTkLabel(self, text="", font=T.font(13, "bold"), text_color=C["text"], anchor="w",
-                                 width=self.W - 16, height=20)
+                                 width=w - 16, height=20)
         self.name.pack(anchor="w", padx=10, pady=(8, 0))
         self.meta = ctk.CTkLabel(self, text="", font=T.font(11), text_color=C["muted"], anchor="w",
-                                 width=self.W - 16, height=16)
+                                 width=w - 16, height=16)
         self.meta.pack(anchor="w", padx=10, pady=(0, 9))
-        for w in (self, self.img, self.name, self.meta):
-            w.bind("<Button-1>", lambda e: page.card_clicked(self.uid, e))
-            w.bind("<Double-Button-1>", lambda e: page.card_double(self.uid))
+        for wid in (self, self.img, self.name, self.meta):
+            wid.bind("<Button-1>", lambda e: page.card_clicked(self.uid, e))
+            wid.bind("<Double-Button-1>", lambda e: page.card_double(self.uid))
         self.update_model(model)
 
+    def _fit_name(self):
+        n = self._full_name
+        limit = max(12, self.w // 8)
+        self.name.configure(text=n if len(n) <= limit else n[:limit - 1] + "…")
+
+    def set_size(self, w):
+        if w == self.w:
+            return
+        self.w = w
+        h = self.height_for(w)
+        if self._ctkimg is not None:
+            self._ctkimg.configure(size=(w, h))
+            self.img.configure(width=w, height=h)
+        else:
+            self.img.configure(width=w, height=h, image=self.placeholder(w, h))
+        self.name.configure(width=w - 16)
+        self.meta.configure(width=w - 16)
+        self._fit_name()
+
     def update_model(self, m):
-        name = m.get("name") or "(no name)"
-        self.name.configure(text=name if len(name) <= 28 else name[:27] + "…")
+        self._full_name = m.get("name") or "(no name)"
+        self._fit_name()
         d = is_draft(m)
         if d:
             left = _days_left(m)
@@ -89,8 +119,8 @@ class ModelCard(ctk.CTkFrame):
     def set_image(self, path):
         try:
             from PIL import Image, ImageOps
-            im = ImageOps.fit(Image.open(path).convert("RGB"), (self.W * 2, self.H * 2))
-            self._ctkimg = ctk.CTkImage(im, size=(self.W, self.H))
+            im = ImageOps.fit(Image.open(path).convert("RGB"), (640, 360))   # sharp at any card size
+            self._ctkimg = ctk.CTkImage(im, size=(self.w, self.height_for(self.w)))
             self.img.configure(image=self._ctkimg)
         except Exception:
             pass
@@ -113,6 +143,9 @@ class ModelsPage(Page):
         self.order = []
         self.anchor = None
         self.grid_cols = 0
+        self.card_w = 232
+        self._laid_out = []
+        self._layout_job = None
         self.thumbs = ThumbCache(config_dir() / "thumbs")
         self.placeholder = None
 
@@ -143,7 +176,7 @@ class ModelsPage(Page):
         self.gridf = ctk.CTkScrollableFrame(self.body, fg_color=C["card"], corner_radius=6,
                                             scrollbar_button_color=C["border"],
                                             scrollbar_button_hover_color=C["faint"])
-        self.body.bind("<Configure>", lambda e: self.after_idle(self.layout_grid))
+        self.body.bind("<Configure>", lambda e: self._schedule_layout())
         self.grid_empty = ctk.CTkLabel(self.body, text="", font=T.font(13), text_color=C["faint"],
                                        fg_color=C["card"])
 
@@ -239,7 +272,7 @@ class ModelsPage(Page):
             m = self.by_iid[uid]
             card = self.cards.get(uid)
             if card is None:
-                card = ModelCard(self.gridf, self, m)
+                card = ModelCard(self.gridf, self, m, self.card_w)
                 self.cards[uid] = card
             else:
                 card.update_model(m)
@@ -253,14 +286,30 @@ class ModelsPage(Page):
             self.grid_empty.place_forget()
         self.refresh_card_selection()
 
+    def _schedule_layout(self):
+        if getattr(self, "_layout_job", None):
+            self.after_cancel(self._layout_job)
+        self._layout_job = self.after(80, self.layout_grid)
+
     def layout_grid(self):
+        self._layout_job = None
         if self.view.get() != "Grid":
             return
-        width = self.body.winfo_width() - 34          # minus scrollbar and inner padding
-        cols = max(1, width // (ModelCard.W + 4 + 10)) if width > 100 else 4
-        if cols == self.grid_cols:
+        scale = self.gridf._get_widget_scaling()
+        width = self.body.winfo_width() / scale - 30          # minus scrollbar and inner padding
+        if width < 300:                                       # not laid out yet
+            self.after(100, self.layout_grid)
+            return
+        cols = ModelCard.COLS
+        card_w = max(140, int(width / cols) - 10 - 4)         # 2 x 5 px gap, 2 x 2 px border
+        if card_w != self.card_w:
+            self.card_w = card_w
+            for card in self.cards.values():
+                card.set_size(card_w)
+        if self.grid_cols == cols and self._laid_out == self.order:
             return
         self.grid_cols = cols
+        self._laid_out = list(self.order)
         shown = set(self.order)
         for uid, card in self.cards.items():
             if uid not in shown:
