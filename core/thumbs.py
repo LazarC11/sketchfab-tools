@@ -17,7 +17,7 @@ class ThumbCache:
         self.pending = set()
 
     def path_for(self, model):
-        url = best_thumbnail_url(model, max_width=640)
+        url = best_thumbnail_url(model, max_width=1024)   # 1024x576: sharp on HiDPI / big cards
         if not url:
             return None, None
         h = hashlib.md5(url.encode()).hexdigest()[:10]

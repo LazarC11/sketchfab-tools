@@ -64,6 +64,8 @@ class ModelCard(ctk.CTkFrame):
         self.uid = model["uid"]
         self.w = w
         self._ctkimg = None
+        self._path = None
+        self._sharpen_job = None
         self._full_name = ""
         h = self.height_for(w)
         self.img = ctk.CTkLabel(self, text="", image=self.placeholder(w, h), width=w, height=h)
@@ -90,8 +92,11 @@ class ModelCard(ctk.CTkFrame):
         self.w = w
         h = self.height_for(w)
         if self._ctkimg is not None:
-            self._ctkimg.configure(size=(w, h))
+            self._ctkimg.configure(size=(w, h))           # quick stretch while the window is being resized …
             self.img.configure(width=w, height=h)
+            if self._sharpen_job:
+                self.after_cancel(self._sharpen_job)
+            self._sharpen_job = self.after(300, lambda: self._path and self.set_image(self._path))  # … then crisp
         else:
             self.img.configure(width=w, height=h, image=self.placeholder(w, h))
         self.name.configure(width=w - 16)
@@ -120,10 +125,20 @@ class ModelCard(ctk.CTkFrame):
             self.set_image(path)
 
     def set_image(self, path):
+        self._path, self._sharpen_job = path, None
         try:
             from PIL import Image, ImageOps
-            im = ImageOps.fit(Image.open(path).convert("RGB"), (640, 360))   # sharp at any card size
-            self._ctkimg = ctk.CTkImage(im, size=(self.w, self.height_for(self.w)))
+            w, h = self.w, self.height_for(self.w)
+            try:
+                scale = ctk.ScalingTracker.get_widget_scaling(self)   # Windows display scaling (125 %, 150 % …)
+            except Exception:
+                scale = 1.0
+            # crop + resize once, with Lanczos, to the exact screen pixels - customtkinter's own resize is
+            # then a no-op instead of a second, softer resample
+            px = (max(1, round(w * scale)), max(1, round(h * scale)))
+            src = Image.open(path).convert("RGB")
+            im = ImageOps.fit(src, px, method=Image.LANCZOS)
+            self._ctkimg = ctk.CTkImage(im, size=(w, h))
             self.img.configure(image=self._ctkimg)
         except Exception:
             pass
@@ -199,14 +214,14 @@ class ModelsPage(Page):
         self.sel_label = ctk.CTkLabel(inner, text="", font=T.font(13, "bold"), text_color=C["text"], width=120,
                                       anchor="w")
         self.sel_label.pack(side="left", padx=(4, 8))
-        self.btn_publish = T.primary(inner, "Publish", self.publish_selected, width=100)
-        self.btn_view = T.secondary(inner, "View 3D", self.view_selected, width=90)
-        self.btn_reup = T.secondary(inner, "Reupload…", self.reupload_dialog, width=100)
-        self.btn_rename = T.secondary(inner, "Rename…", self.rename_dialog, width=100)
-        self.btn_edit = T.secondary(inner, "Edit details…", self.details_dialog, width=120)
-        self.btn_3d = T.secondary(inner, "Edit 3D settings ↗", self.edit_3d_selected, width=140)
-        self.btn_more = T.secondary(inner, "More  ▾", self.more_menu, width=90)
-        self.btn_delete = T.danger(inner, "Delete…", self.delete_selected, width=96, side="right")
+        self.btn_publish = T.primary(inner, "Publish", self.publish_selected, width=86)
+        self.btn_view = T.secondary(inner, "View 3D", self.view_selected, width=80)
+        self.btn_reup = T.secondary(inner, "Reupload…", self.reupload_dialog, width=92)
+        self.btn_rename = T.secondary(inner, "Rename…", self.rename_dialog, width=84)
+        self.btn_edit = T.secondary(inner, "Details…", self.details_dialog, width=80)
+        self.btn_3d = T.secondary(inner, "3D settings ↗", self.edit_3d_selected, width=108)
+        self.btn_more = T.secondary(inner, "More  ▾", self.more_menu, width=76)
+        self.btn_delete = T.danger(inner, "Delete…", self.delete_selected, width=84, side="right")
         self.set_view(self.view.get())
 
     # ---------------------------------------------------------- data
