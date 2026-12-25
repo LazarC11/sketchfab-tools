@@ -150,7 +150,7 @@ jobs:
           path: dist/SketchfabTools.exe
 
       - name: Publish release
-        if: needs.check.outputs.release == 'true'
+        if: needs.check.outputs.release == 'true' && github.event_name != 'workflow_dispatch'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.check.outputs.version }}
