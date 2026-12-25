@@ -82,8 +82,6 @@ class App(ctk.CTk):
         from ui.pages import PAGES
         for cls in PAGES:
             page = cls(self.page_area, self)
-            page.grid(row=0, column=0, sticky="nsew")
-            page.grid_remove()
             self.pages[cls.key] = page
             if cls.key != "settings":
                 self._nav_button(cls)
@@ -179,7 +177,7 @@ class App(ctk.CTk):
                                    border_color=C["accent"])
         self.banner_text = ctk.CTkLabel(self.banner, text="", font=T.font(13), text_color=C["text"])
         self.banner_text.pack(side="left", padx=14, pady=8)
-        T.ghost(self.banner, "Later", lambda: self.banner.grid_remove(), width=70, side="right")
+        T.ghost(self.banner, "Later", lambda: self.banner.grid_forget(), width=70, side="right")
         self.banner_btn = T.primary(self.banner, "Update now", lambda: None, width=110, side="right")
 
         header = ctk.CTkFrame(main, fg_color="transparent")
@@ -219,9 +217,10 @@ class App(ctk.CTk):
     # ------------------------------------------------------------ navigation
     def show_page(self, key):
         if self.current_page:
-            self.pages[self.current_page].grid_remove()
+            # not grid_remove(): customtkinter would show the page again when the display scaling changes
+            self.pages[self.current_page].grid_forget()
         page = self.pages[key]
-        page.grid()
+        page.grid(row=0, column=0, sticky="nsew")
         self.current_page = key
         self.page_title.configure(text=page.title)
         self.page_sub.configure(text=page.subtitle)
@@ -244,7 +243,7 @@ class App(ctk.CTk):
             self.logwrap.grid(row=3, column=0, sticky="ew", padx=32, pady=(10, 0))
             self.unread = 0
         else:
-            self.logwrap.grid_remove()
+            self.logwrap.grid_forget()
         self._update_log_btn()
 
     def _update_log_btn(self):
@@ -447,8 +446,8 @@ class App(ctk.CTk):
                                 "error" if failed else "ok")
         elif e["phase"] in ("uploading", "processing"):
             p = self.pages.get("models")
-            if p and e.get("uid") and e["uid"] in getattr(p, "cards", {}):
-                p.cards[e["uid"]].show_progress(e)
+            if p and e.get("uid"):
+                p.transfer_progress(e["uid"])
 
     # ------------------------------------------------------------ updates
     def _after_update_cleanup(self):

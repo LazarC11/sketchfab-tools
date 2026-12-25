@@ -8,6 +8,7 @@ import customtkinter as ctk
 
 from core.sketchfab_api import Cancelled, best_thumbnail_url, is_draft
 from ui import theme as T
+from ui.model_grid import ModelGrid
 from ui.pages.base import Page
 from ui.theme import C
 
@@ -42,120 +43,6 @@ SORTS = {
 }
 
 
-class ModelCard(ctk.CTkFrame):
-    """Thumbnail card for the grid view. Width is set by the page so 4 cards fill a row."""
-    COLS = 4
-    _placeholders = {}
-
-    @staticmethod
-    def height_for(w):
-        return int(w * 9 / 16)
-
-    @classmethod
-    def placeholder(cls, w, h):
-        if (w, h) not in cls._placeholders:
-            from PIL import Image
-            cls._placeholders[(w, h)] = ctk.CTkImage(Image.new("RGB", (32, 18), "#2d2f37"), size=(w, h))
-        return cls._placeholders[(w, h)]
-
-    def __init__(self, master, page, model, w):
-        super().__init__(master, fg_color=C["card2"], corner_radius=6, border_width=2, border_color=C["card2"])
-        self.page = page
-        self.uid = model["uid"]
-        self.w = w
-        self._ctkimg = None
-        self._path = None
-        self._sharpen_job = None
-        self._full_name = ""
-        h = self.height_for(w)
-        self.img = ctk.CTkLabel(self, text="", image=self.placeholder(w, h), width=w, height=h)
-        self.img.pack(padx=2, pady=(2, 0))
-        self.name = ctk.CTkLabel(self, text="", font=T.font(13, "bold"), text_color=C["text"], anchor="w",
-                                 width=w - 16, height=20)
-        self.name.pack(anchor="w", padx=10, pady=(8, 0))
-        self.meta = ctk.CTkLabel(self, text="", font=T.font(11), text_color=C["muted"], anchor="w",
-                                 width=w - 16, height=16)
-        self.meta.pack(anchor="w", padx=10, pady=(0, 9))
-        for wid in (self, self.img, self.name, self.meta):
-            wid.bind("<Button-1>", lambda e: page.card_clicked(self.uid, e))
-            wid.bind("<Double-Button-1>", lambda e: page.card_double(self.uid))
-        self.update_model(model)
-
-    def _fit_name(self):
-        n = self._full_name
-        limit = max(12, self.w // 8)
-        self.name.configure(text=n if len(n) <= limit else n[:limit - 1] + "…")
-
-    def set_size(self, w):
-        if w == self.w:
-            return
-        self.w = w
-        h = self.height_for(w)
-        if self._ctkimg is not None:
-            self._ctkimg.configure(size=(w, h))           # quick stretch while the window is being resized …
-            self.img.configure(width=w, height=h)
-            if self._sharpen_job:
-                self.after_cancel(self._sharpen_job)
-            self._sharpen_job = self.after(300, lambda: self._path and self.set_image(self._path))  # … then crisp
-        else:
-            self.img.configure(width=w, height=h, image=self.placeholder(w, h))
-        self.name.configure(width=w - 16)
-        self.meta.configure(width=w - 16)
-        self._fit_name()
-
-    def update_model(self, m):
-        self._full_name = m.get("name") or "(no name)"
-        self._fit_name()
-        d = is_draft(m)
-        if d:
-            left = _days_left(m)
-            txt = "DRAFT" + (f"  ·  {left} days left" if left is not None else "")
-            self.meta.configure(text=txt, text_color=C["danger"] if left is not None and left <= 3 else C["warn"])
-        else:
-            views = m.get("viewCount") or 0
-            faces = m.get("faceCount")
-            extra = f"  ·  {faces / 1000:.0f}k faces" if isinstance(faces, int) else ""
-            self.meta.configure(text=f"{views} views{extra}", text_color=C["muted"])
-        running = self.page.app.tracker.active_for(self.uid)
-        if running:
-            self.show_progress(running)
-        path = self.page.thumbs.get(m, lambda p, u=self.uid: self.page.app.q.put(
-            ("call", self.page.thumb_ready, (u, p))))
-        if path:
-            self.set_image(path)
-
-    def set_image(self, path):
-        self._path, self._sharpen_job = path, None
-        try:
-            from PIL import Image, ImageOps
-            w, h = self.w, self.height_for(self.w)
-            try:
-                scale = ctk.ScalingTracker.get_widget_scaling(self)   # Windows display scaling (125 %, 150 % …)
-            except Exception:
-                scale = 1.0
-            # crop + resize once, with Lanczos, to the exact screen pixels - customtkinter's own resize is
-            # then a no-op instead of a second, softer resample
-            px = (max(1, round(w * scale)), max(1, round(h * scale)))
-            src = Image.open(path).convert("RGB")
-            im = ImageOps.fit(src, px, method=Image.LANCZOS)
-            self._ctkimg = ctk.CTkImage(im, size=(w, h))
-            self.img.configure(image=self._ctkimg)
-        except Exception:
-            pass
-
-    def set_selected(self, on):
-        self.configure(border_color=C["accent"] if on else C["card2"])
-
-    def show_progress(self, e):
-        if e["phase"] == "uploading":
-            txt = f"UPLOADING  {e['pct'] * 100:.0f}%"
-        elif e["phase"] == "processing":
-            txt = "PROCESSING ON SKETCHFAB…"
-        else:
-            txt = "WAITING TO UPLOAD"
-        self.meta.configure(text=txt, text_color=C["accent"])
-
-
 class ModelsPage(Page):
     key = "models"
     title = "Models"
@@ -166,15 +53,9 @@ class ModelsPage(Page):
         from core.accounts import config_dir
         from core.thumbs import ThumbCache
         self.by_iid = {}
-        self.cards = {}
         self.order = []
         self.anchor = None
-        self.grid_cols = 0
-        self.card_w = 232
-        self._laid_out = []
-        self._layout_job = None
         self.thumbs = ThumbCache(config_dir() / "thumbs")
-        self.placeholder = None
 
         bar = T.hrow(self, pady=(0, 12))
         self.search = ctk.CTkEntry(bar, width=260, height=34, corner_radius=6, border_width=0,
@@ -200,10 +81,7 @@ class ModelsPage(Page):
         t.bind("<<TreeviewSelect>>", lambda e: self.on_select())
         t.bind("<Double-1>", lambda e: self.view_selected())
         t.bind("<Control-a>", lambda e: (t.selection_set(t.get_children()), "break")[1])
-        self.gridf = ctk.CTkScrollableFrame(self.body, fg_color=C["card"], corner_radius=6,
-                                            scrollbar_button_color=C["border"],
-                                            scrollbar_button_hover_color=C["faint"])
-        self.body.bind("<Configure>", lambda e: self._schedule_layout())
+        self.gridf = ModelGrid(self.body, self.app, self.thumbs, self.card_meta, self.card_clicked, self.card_double)
         self.grid_empty = ctk.CTkLabel(self.body, text="", font=T.font(13), text_color=C["faint"],
                                        fg_color=C["card"])
 
@@ -292,20 +170,7 @@ class ModelsPage(Page):
         self.fill()
 
     def fill_grid(self):
-        alive = set(self.by_iid)
-        for uid in list(self.cards):
-            if uid not in alive:
-                self.cards.pop(uid).destroy()
-        for uid in self.order:
-            m = self.by_iid[uid]
-            card = self.cards.get(uid)
-            if card is None:
-                card = ModelCard(self.gridf, self, m, self.card_w)
-                self.cards[uid] = card
-            else:
-                card.update_model(m)
-        self.grid_cols = 0
-        self.layout_grid()
+        self.gridf.set_models([self.by_iid[uid] for uid in self.order])
         text = self.empty_text(self.order)
         if text:
             self.grid_empty.configure(text=text)
@@ -314,36 +179,23 @@ class ModelsPage(Page):
             self.grid_empty.place_forget()
         self.refresh_card_selection()
 
-    def _schedule_layout(self):
-        if getattr(self, "_layout_job", None):
-            self.after_cancel(self._layout_job)
-        self._layout_job = self.after(80, self.layout_grid)
+    def card_meta(self, m):
+        """Second line of a grid card: (text, color)."""
+        e = self.app.tracker.active_for(m["uid"])
+        if e:
+            if e["phase"] == "uploading":
+                return f"UPLOADING  {e['pct'] * 100:.0f}%", C["accent"]
+            return ("PROCESSING ON SKETCHFAB…" if e["phase"] == "processing" else "WAITING TO UPLOAD"), C["accent"]
+        if is_draft(m):
+            left = _days_left(m)
+            return ("DRAFT" + (f"  ·  {left} days left" if left is not None else ""),
+                    C["danger"] if left is not None and left <= 3 else C["warn"])
+        faces = m.get("faceCount")
+        extra = f"  ·  {faces / 1000:.0f}k faces" if isinstance(faces, int) else ""
+        return f"{m.get('viewCount') or 0} views{extra}", C["muted"]
 
-    def layout_grid(self):
-        self._layout_job = None
-        if self.view.get() != "Grid":
-            return
-        scale = self.gridf._get_widget_scaling()
-        width = self.body.winfo_width() / scale - 30          # minus scrollbar and inner padding
-        if width < 300:                                       # not laid out yet
-            self.after(100, self.layout_grid)
-            return
-        cols = ModelCard.COLS
-        card_w = max(140, int(width / cols) - 10 - 4)         # 2 x 5 px gap, 2 x 2 px border
-        if card_w != self.card_w:
-            self.card_w = card_w
-            for card in self.cards.values():
-                card.set_size(card_w)
-        if self.grid_cols == cols and self._laid_out == self.order:
-            return
-        self.grid_cols = cols
-        self._laid_out = list(self.order)
-        shown = set(self.order)
-        for uid, card in self.cards.items():
-            if uid not in shown:
-                card.grid_forget()
-        for i, uid in enumerate(self.order):
-            self.cards[uid].grid(row=i // cols, column=i % cols, padx=5, pady=5, sticky="n")
+    def transfer_progress(self, uid):
+        self.gridf.refresh(uid)
 
     def card_clicked(self, uid, event):
         t = self.table.tree
@@ -364,14 +216,7 @@ class ModelsPage(Page):
         self.view_selected()
 
     def refresh_card_selection(self):
-        sel = set(self.table.tree.selection())
-        for uid, card in self.cards.items():
-            card.set_selected(uid in sel)
-
-    def thumb_ready(self, uid, path):
-        card = self.cards.get(uid)
-        if card:
-            card.set_image(path)
+        self.gridf.set_selection(self.table.tree.selection())
 
     # ---------------------------------------------------------- selection / actions
     def on_select(self):
