@@ -93,10 +93,28 @@ jobs:
       - name: Smoke test (exe starts and imports everything)
         shell: pwsh
         run: |
+          # an add-on that leaves a marker proves the built exe can load add-ons
+          $a = Join-Path $env:APPDATA "SketchfabTools\addons"
+          New-Item -ItemType Directory -Force $a | Out-Null
+          $env:ADDON_MARKER = Join-Path $env:RUNNER_TEMP "addon.ok"
+          @"
+          import json, os, unicodedata, uuid
+          import customtkinter, requests
+          from core.accounts import encrypt_token
+          from ui import theme as T
+          from ui.pages.base import Page
+          class SmokePage(Page):
+              key, title = "smoke", "Smoke"
+              def build(self):
+                  T.muted(self, str(uuid.uuid4()))
+                  open(os.environ["ADDON_MARKER"], "w").write("ok")
+          "@ | Set-Content (Join-Path $a "smoke.py") -Encoding utf8
           $p = Start-Process -FilePath dist\SketchfabTools.exe -PassThru
           Start-Sleep -Seconds 12
           if ($p.HasExited) { Write-Error "exe exited early with code $($p.ExitCode)"; exit 1 }
           Stop-Process -Id $p.Id -Force
+          Remove-Item (Join-Path $a "smoke.py")
+          if (!(Test-Path $env:ADDON_MARKER)) { Write-Error "the exe did not load an add-on"; exit 1 }
 
       - name: Update self-test (new exe swaps itself over an old one and starts it)
         shell: pwsh

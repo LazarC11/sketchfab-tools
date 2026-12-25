@@ -2,10 +2,11 @@ import os
 import subprocess
 import sys
 import webbrowser
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from core import updater
+from core import addons, updater
 from ui import theme as T
 from ui.pages.base import Page
 from ui.theme import C
@@ -49,6 +50,13 @@ class SettingsPage(Page):
         self.scale = T.segmented(r, scales, cur if cur in scales else "100%", command=self.set_scale)
         T.muted(r, "applies after restart", side="left", padx=(6, 0))
 
+        ad = T.Card(self, "Add-ons")
+        ad.pack(fill="x", pady=(0, 12))
+        r = T.hrow(ad.body, pady=0)
+        self.addon_info = T.muted(r, "", side="left")
+        T.secondary(r, "Install…", self.install_addon, width=100, side="right")
+        self.addon_remove = T.danger(r, "Remove…", self.remove_addon, width=100, side="right")
+
         data = T.Card(self, "Data")
         data.pack(fill="x")
         r = T.hrow(data.body, pady=0)
@@ -85,3 +93,36 @@ class SettingsPage(Page):
             os.startfile(folder)
         else:
             subprocess.Popen(["xdg-open", folder])
+
+    # ---------------------------------------------------------- add-ons
+    def on_show(self):
+        files = addons.installed()
+        errors = self.app.addon_errors
+        lines = [f"{p.stem}" + (f"  ·  failed: {errors[p.name][:90]}" if p.name in errors else "") for p in files]
+        self.addon_info.configure(text="\n".join(lines) or "None installed. An add-on is a .py file that adds a page.")
+        self.addon_remove.configure(state="normal" if files else "disabled")
+
+    def install_addon(self):
+        path = filedialog.askopenfilename(title="Install add-on", filetypes=[("Add-on", "*.py")])
+        if not path:
+            return
+        if not messagebox.askyesno("Sketchfab Tools", f"Install {os.path.basename(path)}?\n\nAdd-ons can do anything "
+                                   "this app can, including using your accounts. Only install files you trust.",
+                                   icon="warning"):
+            return
+        try:
+            dest = addons.install(path)
+        except (OSError, ValueError, SyntaxError) as e:
+            messagebox.showerror("Sketchfab Tools", f"This add-on can't be installed:\n{e}")
+            return
+        self.on_show()
+        messagebox.showinfo("Sketchfab Tools", f"{dest.stem} is installed. Restart the app to use it.")
+
+    def remove_addon(self):
+        T.popup_menu(self.addon_remove, [(p.stem, lambda p=p: self._remove(p)) for p in addons.installed()])
+
+    def _remove(self, path):
+        if messagebox.askyesno("Sketchfab Tools", f"Remove the add-on {path.stem}?"):
+            addons.remove(path)
+            self.on_show()
+            messagebox.showinfo("Sketchfab Tools", "Removed. It disappears after a restart.")

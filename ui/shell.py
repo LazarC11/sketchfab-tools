@@ -85,6 +85,7 @@ class App(ctk.CTk):
             self.pages[cls.key] = page
             if cls.key != "settings":
                 self._nav_button(cls)
+        self._load_addons()
         self._nav_button(next(c for c in PAGES if c.key == "settings"), bottom=True)
 
         self.refresh_accounts()
@@ -95,6 +96,33 @@ class App(ctk.CTk):
         self._after_update_cleanup()
         if self.store.setting("auto_update", True) and self.repo():
             self.after(1500, lambda: self.check_updates(silent=True))
+
+    def _load_addons(self):
+        from core import addons
+        self.addon_errors = {}                # file name -> last line of the error, shown in Settings
+        found, errors = addons.load_all()
+        for path, cls in found:
+            try:
+                if cls.key in self.pages:
+                    raise ValueError(f"page key '{cls.key}' is already used")
+                page = cls(self.page_area, self)
+            except Exception:
+                errors.append((path, traceback.format_exc()))
+                continue
+            self.pages[cls.key] = page
+            self._nav_button(cls)
+        for path, tb in errors:
+            self.addon_errors[path.name] = tb.strip().splitlines()[-1]
+            self.log(f"!! Add-on {path.name} could not be loaded:\n{tb}")
+
+    def notify_pages(self, hook):
+        """Calls an optional hook on every page; one failing page (e.g. an add-on) doesn't stop the others."""
+        for key, p in self.pages.items():
+            if hasattr(p, hook):
+                try:
+                    getattr(p, hook)()
+                except Exception:
+                    self.log(f"!! {key}.{hook}:\n{traceback.format_exc()}")
 
     # ------------------------------------------------------------ layout
     def _build_sidebar(self):
@@ -275,18 +303,14 @@ class App(ctk.CTk):
         self.account_info.configure(
             text=(f"@{a.get('username', '?')}" + (f" · {a['plan']}" if a.get("plan") else "")) if a
             else "No account yet")
-        for p in self.pages.values():
-            if hasattr(p, "on_accounts_changed"):
-                p.on_accounts_changed()
+        self.notify_pages("on_accounts_changed")
 
     def switch_account(self, label):
         if label in self.store.labels():
             self.store.current = label
             self.models = []
             self.refresh_accounts()
-            for p in self.pages.values():
-                if hasattr(p, "on_models_changed"):
-                    p.on_models_changed()
+            self.notify_pages("on_models_changed")
             self.log(f"Switched to account: {label}")
 
     def current_plan(self):
@@ -309,9 +333,7 @@ class App(ctk.CTk):
             from core.sketchfab_api import is_draft
             self.models = models
             self.log(f"Loaded {len(models)} models ({sum(1 for m in models if is_draft(m))} drafts).")
-            for p in self.pages.values():
-                if hasattr(p, "on_models_changed"):
-                    p.on_models_changed()
+            self.notify_pages("on_models_changed")
             if then:
                 then()
         self.run_task("Loading models", job, on_done=done)
@@ -436,10 +458,7 @@ class App(ctk.CTk):
                 else:
                     if e["kind"] == "upload":
                         self.models.insert(0, d)
-            for key in ("models", "drafts"):
-                p = self.pages.get(key)
-                if p and hasattr(p, "on_models_changed"):
-                    p.on_models_changed()
+            self.notify_pages("on_models_changed")
             if self.tracker.active_count() == 0:
                 failed = sum(1 for x in self.tracker.all() if x["phase"] == "failed" and x["id"] in self._announced)
                 self.set_status("All transfers finished" + (f" · {failed} failed" if failed else ""),

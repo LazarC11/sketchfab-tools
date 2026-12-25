@@ -35,6 +35,7 @@ ICONS = {
     "accounts": "", "models": "", "upload": "", "drafts": "",
     "photos": "", "masks": "", "settings": "", "refresh": "",
     "folder": "", "more": "", "update": "", "search": "",
+    "globe": "\ue774", "addon": "\uea86",
 }
 
 
