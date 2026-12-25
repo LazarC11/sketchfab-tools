@@ -11,7 +11,8 @@ Batch tools for Sketchfab and photogrammetry photo sets (RealityScan / Postshot)
 | Photos | Batch rename with preview and undo (RAW+JPG pairs, masks and .xmp follow their photo) and a blur check. |
 | Masks | rembg/BiRefNet masks with Postshot or RealityScan naming, run in your own CUDA-enabled Python. |
 | Accounts | Several Sketchfab accounts; tokens encrypted with Windows DPAPI. |
-| Settings | Updates from GitHub, interface size, add-ons, data folder. |
+| Settings | Updates from GitHub, interface size, data folder. |
+| Add-ons | Install extra pages that only exist on your PC. |
 
 ## One-time GitHub setup
 1. Create a new repository on GitHub (e.g. `sketchfab-tools`, public).
@@ -46,8 +47,8 @@ Long-running work goes through `self.app.run_task(title, fn)`: `fn(ctx)` runs in
 
 ## Add-ons
 An add-on is a single `.py` file that adds a page to the sidebar without being part of this repository. Write it like
-a normal page (`ui/pages/_template.py`), then use Settings → Add-ons → **Install…** and restart. Files are copied to
-`%APPDATA%\SketchfabTools\addons` and stay there through app updates; installing a file with the same name replaces it.
+a normal page (`ui/pages/_template.py`), then use Add-ons → **Install add-on…**. Files are copied to
+`%APPDATA%\SketchfabTools\addons` and stay there through app updates; installing a file with the same name replaces it (after a restart).
 The exe only bundles the packages in `requirements.txt` and the standard modules the app or `core/addons.py` imports.
 Add-ons run with the app's full rights: only install files you trust.
 

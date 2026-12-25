@@ -83,10 +83,10 @@ class App(ctk.CTk):
         for cls in PAGES:
             page = cls(self.page_area, self)
             self.pages[cls.key] = page
-            if cls.key != "settings":
-                self._nav_button(cls)
-        self._load_addons()
-        self._nav_button(next(c for c in PAGES if c.key == "settings"), bottom=True)
+            self._nav_button(cls, bottom=cls.key in ("addons", "settings"))
+        from core import addons
+        for path in addons.installed():
+            self.load_addon(path)
 
         self.refresh_accounts()
         self.show_page("models" if self.store.accounts else "accounts")
@@ -97,23 +97,21 @@ class App(ctk.CTk):
         if self.store.setting("auto_update", True) and self.repo():
             self.after(1500, lambda: self.check_updates(silent=True))
 
-    def _load_addons(self):
+    def load_addon(self, path):
+        """Adds an add-on's pages to the sidebar. Errors are logged and shown on the Add-ons page."""
         from core import addons
-        self.addon_errors = {}                # file name -> last line of the error, shown in Settings
-        found, errors = addons.load_all()
-        for path, cls in found:
-            try:
+        info = self.pages["addons"]
+        try:
+            for cls in addons.load(path):
                 if cls.key in self.pages:
                     raise ValueError(f"page key '{cls.key}' is already used")
                 page = cls(self.page_area, self)
-            except Exception:
-                errors.append((path, traceback.format_exc()))
-                continue
-            self.pages[cls.key] = page
-            self._nav_button(cls)
-        for path, tb in errors:
-            self.addon_errors[path.name] = tb.strip().splitlines()[-1]
-            self.log(f"!! Add-on {path.name} could not be loaded:\n{tb}")
+                self.pages[cls.key] = page
+                self._nav_button(cls)
+                info.loaded.setdefault(path.name, []).append(cls.title)
+        except (Exception, SystemExit) as e:
+            info.errors[path.name] = f"{type(e).__name__}: {e}"
+            self.log(f"!! Add-on {path.name} could not be loaded:\n{traceback.format_exc()}")
 
     def notify_pages(self, hook):
         """Calls an optional hook on every page; one failing page (e.g. an add-on) doesn't stop the others."""

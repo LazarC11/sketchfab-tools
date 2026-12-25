@@ -8,6 +8,7 @@ To add a new tool:
 """
 
 from ui.pages.accounts import AccountsPage
+from ui.pages.addons import AddonsPage
 from ui.pages.drafts import DraftsPage
 from ui.pages.masks import MasksPage
 from ui.pages.models import ModelsPage
@@ -24,5 +25,6 @@ PAGES = [
     PhotosPage,
     MasksPage,
     AccountsPage,
-    SettingsPage,   # always pinned to the bottom of the sidebar
+    AddonsPage,     # this one and Settings are pinned to the bottom of the sidebar
+    SettingsPage,
 ]

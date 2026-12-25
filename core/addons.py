@@ -8,7 +8,6 @@ import inspect
 import re
 import shutil
 import sys
-import traceback
 from pathlib import Path
 
 # The exe only contains modules that something imports. These are here so add-ons can use them.
@@ -45,17 +44,6 @@ def load(path):
     if not pages:
         raise ValueError("no Page class with a key and a title in this file")
     return pages
-
-
-def load_all():
-    """-> ([(path, page class)], [(path, traceback text)])"""
-    found, errors = [], []
-    for path in installed():
-        try:
-            found += [(path, cls) for cls in load(path)]
-        except (Exception, SystemExit):
-            errors.append((path, traceback.format_exc()))
-    return found, errors
 
 
 def install(src):
